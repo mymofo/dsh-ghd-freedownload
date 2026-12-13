@@ -2,7 +2,6 @@
 
 把 Ghost Downloader 的进度放进 DSH 输入框上方：文件名、进度、速度、剩余时间，一条药丸看清；支持多任务、换源、取消、打开文件。
 
-
 ![紧凑药丸](assets/screenshot-1.png)
 ![多任务展开](assets/screenshot-2.png)
 

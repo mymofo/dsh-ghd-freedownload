@@ -10,6 +10,44 @@ A **download-progress pill for Ghost Downloader inside DSH**: live progress, spe
 
 仓库 / Repository: <https://github.com/mymofo/dsh-ghd-freedownload> · 作者 / Author: mymofo
 
+## 更新日志
+
+### 最新变更
+
+- **1.5.7**（2026-12-14）任务被 Ghost Downloader 清掉后，点「从列表移除」不再报 `No task with ID`，按已达成处理并移除。
+- **1.5.6**（2026-12-13）上架插件市场：`dsh.bundle`、图标、4 张截图。
+- **1.5.5**（2026-12-13）维护发布，与 1.5.4 代码一致。
+
+完整历史见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/mymofo/dsh-ghd-freedownload/releases)。
+
+## 界面预览 / Screenshots
+
+### 中文
+
+药丸就长在输入框正上方、与输入框同宽同中心：折叠时一行最多显示 3 个任务段加总进度 / 速度 / 剩余时间；展开时每个任务一行，行底色填充实时进度，右侧是「打开 / ⋯（打开文件夹、复制链接、取消或换源）」。
+
+![药丸与输入框（展开态）](docs/shot-ghd-real-context.png)
+
+![药丸区域](docs/shot-ghd-real-pill.png)
+
+> 以上为本插件在 DSH 深色主题下的**真实运行截图**。截图时正在下载一个 2.9 GB 的大文件（100 MB / 2.9 GB · 3.4% · 1.7 MB/s · 剩余 27:34），旁边是几个已完成的小任务，用来同时展示「下载中」和「已完成」两种行状态；这些任务都是为截图临时创建的，截完即删。
+
+### English
+
+The pill sits directly above the composer, sharing its width and centre line: collapsed it shows up to three task chips plus overall progress / speed / ETA; expanded it lists one row per task, each row filled to its live progress, with open / ⋯ (open folder, copy link, cancel, switch mirror) on the right.
+
+![Pill above the composer (expanded)](docs/shot-ghd-real-context.png)
+
+![Pill area](docs/shot-ghd-real-pill.png)
+
+> Real screenshots of the plugin running inside DSH (dark theme). The shot was taken while a 2.9 GB file was downloading (100 MB / 2.9 GB · 3.4% · 1.7 MB/s · ETA 27:34), with a few finished small tasks beside it to show both the downloading and the completed row states. Every task was created only for the shot and removed afterwards.
+
+
+![screenshot](assets/screenshot-1.png)
+![screenshot](assets/screenshot-2.png)
+![screenshot](assets/screenshot-3.png)
+![screenshot](assets/screenshot-4.png)
+
 ## ⚠️ 前置条件：必须先安装 Ghost Downloader / Prerequisites: install Ghost Downloader first
 
 ### 中文
@@ -37,28 +75,6 @@ A **download-progress pill for Ghost Downloader inside DSH**: live progress, spe
 - `ghd.exe` missing: the pill area shows `下载进度不可用 · 没找到 Ghost Downloader（ghd.exe）…` and tells you to install Ghost Downloader or set `GHD_BIN`.
 - No tasks and a working `ghd`: the pill stays hidden by design; it appears as soon as a download starts.
 - The plugin never starts a download and never downloads anything itself. Every task it shows already exists in Ghost Downloader.
-
-## 界面预览 / Screenshots
-
-### 中文
-
-药丸就长在输入框正上方、与输入框同宽同中心：折叠时一行最多显示 3 个任务段加总进度 / 速度 / 剩余时间；展开时每个任务一行，行底色填充实时进度，右侧是「打开 / ⋯（打开文件夹、复制链接、取消或换源）」。
-
-![药丸与输入框（展开态）](docs/shot-ghd-real-context.png)
-
-![药丸区域](docs/shot-ghd-real-pill.png)
-
-> 以上为本插件在 DSH 深色主题下的**真实运行截图**。截图时正在下载一个 2.9 GB 的大文件（100 MB / 2.9 GB · 3.4% · 1.7 MB/s · 剩余 27:34），旁边是几个已完成的小任务，用来同时展示「下载中」和「已完成」两种行状态；这些任务都是为截图临时创建的，截完即删。
-
-### English
-
-The pill sits directly above the composer, sharing its width and centre line: collapsed it shows up to three task chips plus overall progress / speed / ETA; expanded it lists one row per task, each row filled to its live progress, with open / ⋯ (open folder, copy link, cancel, switch mirror) on the right.
-
-![Pill above the composer (expanded)](docs/shot-ghd-real-context.png)
-
-![Pill area](docs/shot-ghd-real-pill.png)
-
-> Real screenshots of the plugin running inside DSH (dark theme). The shot was taken while a 2.9 GB file was downloading (100 MB / 2.9 GB · 3.4% · 1.7 MB/s · ETA 27:34), with a few finished small tasks beside it to show both the downloading and the completed row states. Every task was created only for the shot and removed afterwards.
 
 ## 依赖 / Dependencies
 
@@ -111,23 +127,3 @@ npm i -D dsh-ghd-freedownload
 ## 许可 / License
 
 MIT
-
-
-## 截图 / Screenshots
-
-展开状态：进度、速度、剩余时间，以及换源 / 取消 / 已完成的文件操作。
-
-![screenshot](assets/screenshot-1.png)
-![screenshot](assets/screenshot-2.png)
-![screenshot](assets/screenshot-3.png)
-![screenshot](assets/screenshot-4.png)
-
-## 更新日志
-
-### 最新变更
-
-- **1.5.7**（2026-12-14）任务被 Ghost Downloader 清掉后，点「从列表移除」不再报 `No task with ID`，按已达成处理并移除。
-- **1.5.6**（2026-12-13）上架插件市场：`dsh.bundle`、图标、4 张截图。
-- **1.5.5**（2026-12-13）维护发布，与 1.5.4 代码一致。
-
-完整历史见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/mymofo/dsh-ghd-freedownload/releases)。

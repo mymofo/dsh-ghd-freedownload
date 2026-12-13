@@ -22,25 +22,6 @@ A **download-progress pill for Ghost Downloader inside DSH**: live progress, spe
 
 ## 界面预览 / Screenshots
 
-### 中文
-
-药丸就长在输入框正上方、与输入框同宽同中心：折叠时一行最多显示 3 个任务段加总进度 / 速度 / 剩余时间；展开时每个任务一行，行底色填充实时进度，右侧是「打开 / ⋯（打开文件夹、复制链接、取消或换源）」。
-
-![药丸与输入框（展开态）](docs/shot-ghd-real-context.png)
-
-![药丸区域](docs/shot-ghd-real-pill.png)
-
-> 以上为本插件在 DSH 深色主题下的**真实运行截图**。截图时正在下载一个 2.9 GB 的大文件（100 MB / 2.9 GB · 3.4% · 1.7 MB/s · 剩余 27:34），旁边是几个已完成的小任务，用来同时展示「下载中」和「已完成」两种行状态；这些任务都是为截图临时创建的，截完即删。
-
-### English
-
-The pill sits directly above the composer, sharing its width and centre line: collapsed it shows up to three task chips plus overall progress / speed / ETA; expanded it lists one row per task, each row filled to its live progress, with open / ⋯ (open folder, copy link, cancel, switch mirror) on the right.
-
-
-
-> Real screenshots of the plugin running inside DSH (dark theme). The shot was taken while a 2.9 GB file was downloading (100 MB / 2.9 GB · 3.4% · 1.7 MB/s · ETA 27:34), with a few finished small tasks beside it to show both the downloading and the completed row states. Every task was created only for the shot and removed afterwards.
-
-
 ![screenshot](assets/screenshot-1.png)
 ![screenshot](assets/screenshot-2.png)
 ![screenshot](assets/screenshot-3.png)

@@ -90,7 +90,7 @@ The pill sits directly above the composer, sharing its width and centre line: co
 
 ## 安装 / Install
 
-在 DSH 的「设置 → 插件」市场里搜索 `dsh-ghd-freedownload` 安装，或者 / search for `dsh-ghd-freedownload` in DSH “Settings → Plugins”, or:
+在 DSH 左侧栏的「插件市场」里搜索 `dsh-ghd-freedownload` 安装，或者 / search for `dsh-ghd-freedownload` in DSH’s “插件市场 / Plugin Market”, or:
 
 ```bash
 npm i -D dsh-ghd-freedownload

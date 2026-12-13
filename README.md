@@ -38,6 +38,28 @@ A **download-progress pill for Ghost Downloader inside DSH**: live progress, spe
 - No tasks and a working `ghd`: the pill stays hidden by design; it appears as soon as a download starts.
 - The plugin never starts a download and never downloads anything itself. Every task it shows already exists in Ghost Downloader.
 
+## 界面预览 / Screenshots
+
+### 中文
+
+药丸就长在输入框正上方、与输入框同宽同中心：折叠时一行最多显示 3 个任务段加总进度 / 速度 / 剩余时间；展开时每个任务一行，行底色填充实时进度，右侧是「打开 / ⋯（打开文件夹、复制链接、取消或换源）」。
+
+![药丸与输入框（展开态）](docs/shot-ghd-real-context.png)
+
+![药丸区域](docs/shot-ghd-real-pill.png)
+
+> 以上为本插件在 DSH 深色主题下的**真实运行截图**；图中的三个 .gitignore / README 任务是截图时临时创建的示例下载。
+
+### English
+
+The pill sits directly above the composer, sharing its width and centre line: collapsed it shows up to three task chips plus overall progress / speed / ETA; expanded it lists one row per task, each row filled to its live progress, with open / ⋯ (open folder, copy link, cancel, switch mirror) on the right.
+
+![Pill above the composer (expanded)](docs/shot-ghd-real-context.png)
+
+![Pill area](docs/shot-ghd-real-pill.png)
+
+> Real screenshots of the plugin running inside DSH (dark theme). The three sample tasks were created only for the shot.
+
 ## 依赖 / Dependencies
 
 - **Ghost Downloader**（含 `ghd` 命令行）— 必须，见上面的前置条件。/ **Ghost Downloader** with its `ghd` CLI — required, see Prerequisites above.

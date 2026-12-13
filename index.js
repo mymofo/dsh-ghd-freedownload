@@ -324,9 +324,14 @@ async function handle(req, res) {
       : [op, taskId]
     const run = await runGhd(args)
     const payload = await readTasks(true)
-    sendJson(res, run.ok === true ? 200 : 500, {
-      ok: run.ok === true,
-      error: run.ok === true ? null : run.error,
+    // ghd 已经把任务丢掉时（常见于 GD 重启或清空历史），remove 会报
+    // "No task with ID ..."。这不是失败，而是目标状态已达成，按成功处理并让前端把行移除。
+    const gone = run.ok !== true && /No task with ID/i.test(String(run.error || ''))
+    const ok = run.ok === true || gone
+    sendJson(res, ok ? 200 : 500, {
+      ok,
+      error: ok ? null : run.error,
+      note: gone ? 'ghd 里已没有这条任务，已从列表移除' : null,
       tasks: payload.tasks,
     })
     return

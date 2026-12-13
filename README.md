@@ -115,4 +115,9 @@ MIT
 
 ## 截图 / Screenshots
 
+展开状态：进度、速度、剩余时间，以及换源 / 取消 / 已完成的文件操作。
+
 ![screenshot](assets/screenshot-1.png)
+![screenshot](assets/screenshot-2.png)
+![screenshot](assets/screenshot-3.png)
+![screenshot](assets/screenshot-4.png)

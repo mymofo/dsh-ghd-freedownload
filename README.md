@@ -36,9 +36,7 @@ A **download-progress pill for Ghost Downloader inside DSH**: live progress, spe
 
 The pill sits directly above the composer, sharing its width and centre line: collapsed it shows up to three task chips plus overall progress / speed / ETA; expanded it lists one row per task, each row filled to its live progress, with open / ⋯ (open folder, copy link, cancel, switch mirror) on the right.
 
-![Pill above the composer (expanded)](docs/shot-ghd-real-context.png)
 
-![Pill area](docs/shot-ghd-real-pill.png)
 
 > Real screenshots of the plugin running inside DSH (dark theme). The shot was taken while a 2.9 GB file was downloading (100 MB / 2.9 GB · 3.4% · 1.7 MB/s · ETA 27:34), with a few finished small tasks beside it to show both the downloading and the completed row states. Every task was created only for the shot and removed afterwards.
 

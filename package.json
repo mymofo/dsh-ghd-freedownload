@@ -1,7 +1,7 @@
 {
   "name": "dsh-ghd-freedownload",
-  "version": "1.5.4",
-  "description": "DSH 里的 Ghost Downloader 下载进度药丸，需先安装并启动 Ghost Downloader。/ Download-progress pill for Ghost Downloader in DSH; Ghost Downloader must be installed first.",
+  "version": "1.5.5",
+  "description": "DSH 閲岀殑 Ghost Downloader 涓嬭浇杩涘害鑽父锛岄渶鍏堝畨瑁呭苟鍚姩 Ghost Downloader銆? Download-progress pill for Ghost Downloader in DSH; Ghost Downloader must be installed first.",
   "license": "MIT",
   "author": "mymofo",
   "type": "module",

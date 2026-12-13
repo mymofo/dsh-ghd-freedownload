@@ -1,0 +1,52 @@
+{
+  "name": "dsh-ghd-freedownload",
+  "version": "1.5.3",
+  "description": "DSH 里的 Ghost Downloader 下载进度药丸，需先安装并启动 Ghost Downloader。/ Download-progress pill for Ghost Downloader in DSH; Ghost Downloader must be installed first.",
+  "license": "MIT",
+  "author": "mymofo",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "open.ps1",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "download",
+    "ghost-downloader",
+    "ghost-downloader-3",
+    "progress",
+    "downloader"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mymofo/dsh-ghd-freedownload.git"
+  },
+  "homepage": "https://github.com/mymofo/dsh-ghd-freedownload",
+  "bugs": {
+    "url": "https://github.com/mymofo/dsh-ghd-freedownload/issues"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

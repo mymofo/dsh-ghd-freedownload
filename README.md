@@ -121,3 +121,13 @@ MIT
 ![screenshot](assets/screenshot-2.png)
 ![screenshot](assets/screenshot-3.png)
 ![screenshot](assets/screenshot-4.png)
+
+## 更新日志
+
+### 最新变更
+
+- **1.5.7**（2026-12-14）任务被 Ghost Downloader 清掉后，点「从列表移除」不再报 `No task with ID`，按已达成处理并移除。
+- **1.5.6**（2026-12-13）上架插件市场：`dsh.bundle`、图标、4 张截图。
+- **1.5.5**（2026-12-13）维护发布，与 1.5.4 代码一致。
+
+完整历史见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/mymofo/dsh-ghd-freedownload/releases)。

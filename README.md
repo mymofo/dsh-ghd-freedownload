@@ -111,3 +111,8 @@ npm i -D dsh-ghd-freedownload
 ## 许可 / License
 
 MIT
+
+
+## 截图 / Screenshots
+
+![screenshot](assets/screenshot-1.png)

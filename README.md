@@ -48,7 +48,7 @@ A **download-progress pill for Ghost Downloader inside DSH**: live progress, spe
 
 ![药丸区域](docs/shot-ghd-real-pill.png)
 
-> 以上为本插件在 DSH 深色主题下的**真实运行截图**；图中的三个 .gitignore / README 任务是截图时临时创建的示例下载。
+> 以上为本插件在 DSH 深色主题下的**真实运行截图**。截图时正在下载一个 2.9 GB 的大文件（100 MB / 2.9 GB · 3.4% · 1.7 MB/s · 剩余 27:34），旁边是几个已完成的小任务，用来同时展示「下载中」和「已完成」两种行状态；这些任务都是为截图临时创建的，截完即删。
 
 ### English
 
@@ -58,7 +58,7 @@ The pill sits directly above the composer, sharing its width and centre line: co
 
 ![Pill area](docs/shot-ghd-real-pill.png)
 
-> Real screenshots of the plugin running inside DSH (dark theme). The three sample tasks were created only for the shot.
+> Real screenshots of the plugin running inside DSH (dark theme). The shot was taken while a 2.9 GB file was downloading (100 MB / 2.9 GB · 3.4% · 1.7 MB/s · ETA 27:34), with a few finished small tasks beside it to show both the downloading and the completed row states. Every task was created only for the shot and removed afterwards.
 
 ## 依赖 / Dependencies
 

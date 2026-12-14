@@ -66,6 +66,7 @@ window.__ModuleLoader__.load({
         var alive = true
         var timer = null
         var busy = false
+        var fails = 0
 
         function schedule(ms) {
           if (!alive) return
@@ -94,6 +95,7 @@ window.__ModuleLoader__.load({
             .then(function (data) {
               window.clearTimeout(guard)
               busy = false
+              fails = 0
               if (!alive) return
               var now = Date.now()
               var previous = samples.current
@@ -164,14 +166,20 @@ window.__ModuleLoader__.load({
               window.clearTimeout(guard)
               busy = false
               if (!alive) return
-              setValue(function (previous) {
-                return {
-                  tasks: previous.tasks || [],
-                  error: String(error && error.message ? error.message : error),
-                  loaded: true,
-                }
-              })
-              schedule(FAIL_POLL_MS)
+              fails = fails + 1
+              // 刚重启 / 刷新时 host 半可能还没挂上路由，前两次失败先当作「还在连」，8 秒后再说
+              if (fails >= 3) {
+                setValue(function (previous) {
+                  return {
+                    tasks: previous.tasks || [],
+                    error: String(error && error.message ? error.message : error),
+                    loaded: true,
+                  }
+                })
+                schedule(FAIL_POLL_MS)
+              } else {
+                schedule(POLL_MS)
+              }
             })
         }
 

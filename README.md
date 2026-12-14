@@ -9,11 +9,13 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 ## 更新日志 / Changelog
 
+- **1.5.10**（12-14）README 更新日志补齐到 1.5.9 / 1.5.8
+- **1.5.9**（12-14）升级或刷新页面时的瞬时 `Failed to fetch` 不再误报；`engines.dsh` 适配 DSH 0.3.0-rc.2
+- **1.5.8**（12-14）npm 包补全 `cordis.patch.yml` 与截图资源，修复安装 ENOENT
 - **1.5.7**（12-14）任务被 GD 清掉后点「从列表移除」不再报错
 - **1.5.6**（12-13）上架插件市场：`dsh.bundle`、图标、4 张截图
-- **1.5.5**（12-13）维护发布，与 1.5.4 代码一致
 
-*1.5.7 — removing a task that Ghost Downloader already dropped no longer errors. 1.5.6 — marketplace listing. 1.5.5 — maintenance release, same code as 1.5.4.*
+*1.5.10 — README changelog synced through 1.5.9/1.5.8. 1.5.9 — no more false "Failed to fetch" right after an upgrade or page reload; engines.dsh now covers DSH 0.3.0-rc.2. 1.5.8 — npm package now ships cordis.patch.yml and screenshot assets. 1.5.7 — removing a task already dropped by Ghost Downloader no longer errors. 1.5.6 — marketplace listing.*
 
 [完整日志 / Full changelog →](CHANGELOG.md)
 

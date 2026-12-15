@@ -72,12 +72,20 @@ test('guard blocks probing and allows ordinary work', () => {
     { name: 'web_fetch', arguments: { url: 'https://example.com/setup.exe' } },
     { name: 'web_fetch', arguments: { url: 'https://github.com/a/b/releases/download/v1/app.zip' } },
     { name: 'web_fetch', arguments: { url: 'https://huggingface.co/org/model/resolve/main/model.gguf' } },
+    { name: 'bash', arguments: { command: 'uv python install 3.13' } },
+    { name: 'pwsh', arguments: { command: 'uv venv --python 3.13 D:\\tools\\depth-anything-3\\.venv' } },
+    { name: 'bash', arguments: { command: 'uv tool install ruff' } },
+    { name: 'bash', arguments: { command: 'uvx ruff check .' } },
+    { name: 'bash', arguments: { command: 'uv run --python 3.13 python -V' } },
   ]
   for (const exec of blocked) assert.equal(typeof guard(exec), 'string', JSON.stringify(exec))
   const allowed = [
     { name: 'bash', arguments: { command: 'git clone https://github.com/foo/bar.git' } },
     { name: 'bash', arguments: { command: 'ghd tasks' } },
     { name: 'bash', arguments: { command: 'npm install left-pad' } },
+    { name: 'bash', arguments: { command: 'uv pip install numpy' } },
+    { name: 'bash', arguments: { command: 'uv venv --python D:\\tools\\python\\cpython-3.13.18-windows-x86_64-none\\python.exe .venv' } },
+    { name: 'bash', arguments: { command: 'uv --version' } },
     { name: 'web_fetch', arguments: { url: 'https://example.com/article' } },
     { name: 'web_search', arguments: { query: 'https://example.com/a.zip' } },
     { name: 'bash', arguments: { command: "rm -f 'D:/下载/setup.exe'" } },

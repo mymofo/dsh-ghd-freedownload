@@ -2,6 +2,11 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 1.6.5 — 2026-12-15
+- 修复强制下载接管漏拦：`uv python install`、`uv venv --python 3.13`、`uv tool install` / `uv tool run`、`uvx` 等会自行下载 Python 运行时或工具链的命令此前不被 `tools.guard` 拦截，结果绕过了 Ghost Downloader。现在这些命令会在执行前被拦并提示先用 `ghd_download` 下载，再解压用本地路径（如 `uv venv --python D:\tools\python\...\python.exe`）。
+- 文档：系统提示与 README 明确「包管理器安装普通依赖」的豁免不包含下载独立运行时/工具链；`uv pip install` 普通依赖、以及指向本地已下载解释器的 `uv venv --python <本地路径>` 仍放行。
+- 测试：takeover 回归补 uv 运行时/工具链拦截、本地路径放行与普通依赖放行。
+
 ## 1.6.4 — 2026-12-15
 - 修复：profile 里残留的旧版手工 `insert: ghd-freedownload`（`name: dsh-ghd-freedownload`、`config: {}`）会在卸载/更新时触发 DSH 插件管理器的 `bundle-in-use`（“其他配置仍在使用这个组合包的组件”）。插件加载时自动清理这一条 legacy insert：仅当 `DSH_PROFILE_DIR` 的 `package.json` 依赖本包、且 insert 确实匹配本包并是空配置时才处理；写入前备份 `cordis.patch.yml.bak-ghdfreedownload-<时间>`，保留其他条目、注释与自定义配置。
 - 修复：若此前失败的卸载已经从 `dsh.profile.bundles` 中移除了 `dsh-ghd-freedownload`，自动清理时会把该条目补回（先备份 `package.json.bak-ghdfreedownload-<时间>`），下次加载走正常 bundle 路径；重复调用幂等。

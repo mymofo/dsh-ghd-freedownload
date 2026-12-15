@@ -17,7 +17,7 @@ export const TAKEOVER_PROMPT = [
   '2. **找到链接后禁止任何测试/探测/测速**：不要用 curl、wget、Invoke-WebRequest、Invoke-RestMethod、iwr、irm、aria2c、bitsadmin、certutil、Python requests/urllib、Node fetch/http、speedtest 或任何脚本去 HEAD/GET 链接、看状态码、看文件大小、测延迟/速度、判断是否有效；不要调用 `ghd probe`，也不要通过 shell 直接执行 `ghd add`。',
   '3. 不要先问用户是否下载、不要先检查链接是否可用、不要先尝试自己下载一小段。直接提交，由 Ghost Downloader 下载；失败或换源时也是找到新链接后立即再次调用 `ghd_download`，不要先测试新链接。',
   '4. 提交后只需向用户报告任务 ID 和「已交给 Ghost Downloader」；进度、暂停、继续、取消、清理由客户端药丸负责（读取任务用 `ghd tasks/task/wait` 可以）。不要再用其他方式重复下载。',
-  '5. 普通网页/文档内容读取可以用 web_fetch（直链下载地址会被拦截并要求改用 `ghd_download`）；包管理器安装依赖（npm/pnpm/pip/apt 等）和 git clone 不属于外链文件下载。',
+  '5. 普通网页/文档内容读取可以用 web_fetch（直链下载地址会被拦截并要求改用 `ghd_download`）；包管理器安装普通依赖（npm/pnpm/pip/apt 等）和 git clone 不属于外链文件下载。**但自动下载独立的运行时/工具链不属于普通依赖**：不要用 `uv python install`、`uv venv --python 3.13`（让 uv 自动下载 Python）、`uv tool install`、`uvx` 等；先把下载链接交给 `ghd_download`，下载并解压后用本地路径，如 `uv venv --python D:\\tools\\python\\...\\python.exe`。',
   '6. 用后清理：下载的文件如果只是中间产物（安装包、解压包、临时模型、测试样本等），在智能体完成使用、应用、安装、解压或验证后，只要用户没有明确要求保留、也不是最终交付物或运行依赖，必须直接删除下载的原始文件以及为使用它创建的临时解压目录/中间文件（如 Remove-Item / rm），并告知用户已清理。用户要求保留的成果、已安装到程序目录的文件、正在运行的程序依赖不要删除。不要只清理界面记录：界面的「清理」不删除磁盘文件。',
   '',
 ].join('\n')
@@ -32,12 +32,24 @@ const HTTPIE_RE = /(?:^|[;&|]\s*)http\s+(?:GET|POST|HEAD|PUT|--download|-d)\b/i
 const JS_NET_RE = /\b(?:fetch\s*\(|axios\.(?:get|post|head)?\s*\(|https?\.(?:get|request)\s*\()/i
 const GHD_RE = /\bghd(?:\.exe)?\b/i
 const GHD_WRITE_SUB_RE = /\b(?:add|probe)\b/i
+const UV_RUNTIME_RE = /\buv(?:\.exe)?\b[^\r\n;|&]*(?:\bpython\b[^\r\n;|&]*\binstall\b|\btool\b[^\r\n;|&]*\b(?:install|upgrade|run)\b)/i
+const UVX_RE = /(?:^|[\s;|&(`"\\/])uvx(?:\.exe)?(?=$|[\s;|&)`"])/i
+const UV_PY_SPEC_RE = /\buv(?:\.exe)?\b[^\r\n;|&]*\b(?:venv|run)\b[^\r\n;|&]*--python(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s'"]+))/i
 const DOWNLOAD_EXT_RE = /\.(?:exe|msi|msix|msixbundle|appx|zip|7z|rar|tar|tgz|gz|bz2|xz|zst|dmg|pkg|deb|rpm|apk|xapk|aab|ipa|iso|img|bin|whl|nupkg|jar|pdf|mp4|mkv|avi|mov|webm|mp3|flac|wav|ogg|epub|torrent|gguf|safetensors|ckpt|onnx|pt|pth|h5|pb|tflite|parquet|arrow|jsonl|csv|tsv|db|sqlite|sqlite3|vhd|vhdx|vmdk|ova|qcow2|appimage|snap)(?:$|[?#&])/i
 const RELEASE_RE = /(?:github\.com\/[^?#]*\/releases\/download\/|codeload\.github\.com\/|objects\.githubusercontent\.com\/|sourceforge\.net\/[^?#]*\/download|drive\.google\.com\/uc\?|dropbox\.com\/[^?#]*[?&]dl=1|[?&](?:download|dl)=1(?:&|$))/i
 
 function isLocalHost(hostname) {
   const h = String(hostname || '').toLowerCase()
   return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h.endsWith('.localhost')
+}
+
+/** uv 可以替用户下载 Python 运行时；只有盘符/相对/绝对路径的本地解释器才算本地使用。 */
+function isUvPythonDownload(text) {
+  const m = text.match(UV_PY_SPEC_RE)
+  if (!m) return false
+  const spec = (m[1] || m[2] || m[3] || '').trim()
+  if (spec === '') return false
+  return !(/[\\/]/.test(spec) || /^[A-Za-z]:/.test(spec) || /\.exe$/i.test(spec))
 }
 
 export function isDirectDownloadUrl(value) {
@@ -62,6 +74,9 @@ export function analyzeCommand(command, options = {}) {
   if (GHD_RE.test(text) && GHD_WRITE_SUB_RE.test(text)) return { blocked: true, kind: 'ghd-cli', url }
   if (NETWORK_PROGRAM_RE.test(text)) return { blocked: true, kind: '下载命令', url }
   if (NETWORK_CMD_RE.test(text)) return { blocked: true, kind: '网络请求/测速命令', url }
+  if (UV_RUNTIME_RE.test(text) || UVX_RE.test(text) || (text.toLowerCase().includes('uv') && isUvPythonDownload(text))) {
+    return { blocked: true, kind: 'uv 自动下载运行时/工具链', url }
+  }
   if (PROBE_RE.test(text)) return { blocked: true, kind: '链接探测命令', url }
   if (CERTUTIL_RE.test(text)) return { blocked: true, kind: 'certutil 下载', url }
   if (BITSADMIN_RE.test(text)) return { blocked: true, kind: 'bitsadmin 下载', url }

@@ -2,6 +2,12 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 1.6.4 — 2026-12-15
+- 修复：profile 里残留的旧版手工 `insert: ghd-freedownload`（`name: dsh-ghd-freedownload`、`config: {}`）会在卸载/更新时触发 DSH 插件管理器的 `bundle-in-use`（“其他配置仍在使用这个组合包的组件”）。插件加载时自动清理这一条 legacy insert：仅当 `DSH_PROFILE_DIR` 的 `package.json` 依赖本包、且 insert 确实匹配本包并是空配置时才处理；写入前备份 `cordis.patch.yml.bak-ghdfreedownload-<时间>`，保留其他条目、注释与自定义配置。
+- 修复：若此前失败的卸载已经从 `dsh.profile.bundles` 中移除了 `dsh-ghd-freedownload`，自动清理时会把该条目补回（先备份 `package.json.bak-ghdfreedownload-<时间>`），下次加载走正常 bundle 路径；重复调用幂等。
+- 依赖：新增 `yaml@^2.9.1`（延迟加载；缺依赖不会阻塞插件主功能）；`package.json` 的 `files` 补 `legacy-profile-migration.js`。
+- 测试：新增 `test-legacy-profile-migration.mjs` 6 项——正常清理并保留注释/其他条目、幂等、补回 bundles、自定义配置不删、非 profile 依赖不动、真实旧 profile 备份可清为有效 YAML。
+
 ## 1.6.3 — 2026-12-15
 - 界面/图标：新增 DSH 插件图标（用户提供蓝底白色下载图标，512×512 WebP，`assets/icon.webp`），并同步更新 `assets/icon-180.png`；`package.json` 顶层声明 `"icon": "./assets/icon.webp"`，插件列表不再显示默认蓝点图标。功能无变化。
 

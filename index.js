@@ -13,6 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { TAKEOVER_PROMPT, PROMPT_SECTION, createGhdDownloadTool, createDownloadGuard, installDesktopTakeover } from './takeover.js'
+import { autoHealLegacyProfile } from './legacy-profile-migration.js'
 
 /** 打开/定位用的 PowerShell 脚本，和本文件同目录（插件一起分发）。 */
 const OPEN_SCRIPT = fileURLToPath(new URL('./open.ps1', import.meta.url))
@@ -527,6 +528,11 @@ function installTakeover(scope) {
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
 export function apply(ctx) {
+  // v1.6.4: if this copy was loaded from a legacy manual insert, remove that
+  // insert from the profile after backing it up. Otherwise the duplicated row
+  // makes the plugin manager refuse uninstall/update with "bundle-in-use".
+  autoHealLegacyProfile()
+
   ctx.effect(() => {
     const dispose = ctx.webServer.register({
       kind: 'prefix',

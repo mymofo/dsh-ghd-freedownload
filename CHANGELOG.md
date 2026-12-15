@@ -2,7 +2,7 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
-## 1.6.01 — 2026-12-15
+## 1.6.1 — 2026-12-15
 - 功能：强制下载接管——新增 `ghd_download` 工具（批量提交 HTTP(S)/magnet/ed2k 链接，直接 `ghd add`，不探测不测速）、系统提示强约束（找到链接立即提交，禁止 curl/wget/iwr/irm/requests/fetch/测速/HEAD/GET/ghd probe/shell ghd add）、`tools.guard` 拦截 shell/run_code 探测命令与直链 `web_fetch`、DSH Desktop 外部 http(s) `dsh-desktop:file-save` 接管（blob/本地地址保留原逻辑）；`package.json` files 补 `takeover.js`。
 - 功能：强制下载接管新增「用后清理」规则——下载的临时中间产物在智能体使用、应用、安装、解压或验证完成后，如用户未要求保留且不是最终交付物/运行依赖，必须直接删除下载原始文件及自建临时解压目录/中间文件并告知用户；界面「清理」不删除磁盘文件，guard 放行正常删除命令。
 - 测试：新增 takeover 模块 6 项单测（工具参数校验/渲染、直链识别、guard 拦截与放行、Desktop 包装与恢复）及 host 注册 1 项测试。
@@ -24,7 +24,7 @@
 - UI：视觉与交互打磨——进度语义色（进行中蓝 / 已完成绿 / 失败红）同步到药丸环形、折叠段、展开行进度条与百分比；提高次要文字/按钮对比度，补齐按钮 hover / active / focus-visible / disabled 状态、细滚动条与 `prefers-reduced-motion` 兼容。
 - UI：折叠态直接显示清理 toast 与错误提示；窄屏（< 520px）清理按钮收缩为垃圾桶+数字；头部支持 Tab 聚焦与 Enter / 空格展开收起，补 `aria-label`；展开面板不可用按钮改为真正的 `disabled`。
 - 验证：新增 6 组 fake-React UI 回归（渲染与语义色、键盘展开、窄屏清理与折叠 toast、错误胶囊/头部警示 5 秒自动隐藏、失败/完成状态色、取消确认删除），并复跑 takeover 6 项与 host 1 项，全部通过。
-- 文档：修正 package.json `description` 的乱码；修正 README 里 tasks.jsonl 路径被写成制表符的问题；README 的「取消」改为如实说明会删除未完成文件，「垃圾桶只删记录」限定为已完成任务；同步 1.6.01 更新日志。
+- 文档：修正 package.json `description` 的乱码；修正 README 里 tasks.jsonl 路径被写成制表符的问题；README 的「取消」改为如实说明会删除未完成文件，「垃圾桶只删记录」限定为已完成任务；同步 1.6.1 更新日志。
 
 ## 1.5.11 — 2026-12-15
 - 修复：读取任务进度时不再把浏览器原始的 `signal is aborted without reason` 显示成错误。根因是前端 12 秒的请求超时比 host 的 20 秒还短，前端先 abort 了还在飞的请求；现在前端改为 25 秒才中止，host 先返回超时结果时显示「读取进度超时：Ghost Downloader 没有响应」，网络失败显示「无法连接本地服务，请稍后重试」，不再透出英文原始错误。

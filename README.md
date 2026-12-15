@@ -9,6 +9,7 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 ## 更新日志 / Changelog
 
+- **1.6.6**（12-15）修复总大小未知的任务（`ghd tasks` 返回 `progress: 0, fileSize: 0`，例如 GitHub archive）只显示 0%、没有速度、没有已下载字节的问题。host 在有活动任务时额外读取 Ghost Downloader 浏览器扩展的本地 WebSocket `task_snapshot`（`127.0.0.1:14370`，端口和配对 token 来自 `UserConfig.json`；不可用时安静退回），把 `receivedBytes` / `speed` 合并进任务；client 显示已下载字节与速度，未知总大小时显示「下载中」。已知总大小的任务沿用原百分比算法。
 - **1.6.5**（12-15）修复强制下载接管漏拦：`uv python install`、`uv venv --python 3.13`、`uv tool install` / `uvx` 等会自行下载 Python 运行时或工具链，此前却不被 `tools.guard` 拦截，绕过了 Ghost Downloader。现在会被拦并提示把下载链接交给 `ghd_download`；系统提示 / README 说明「包管理器安装普通依赖」的豁免不包含运行时/工具链下载，`uv pip install` 普通依赖和指向本地解释器的 `uv venv --python <本地路径>` 仍放行。
 - **1.6.4**（12-15）修复：旧 profile 若还留着 1.6 时代前的重复 `insert`（`id: ghd-freedownload`，`name: dsh-ghd-freedownload`，`config: {}`），会让 `bundle-in-use` 拦住卸载/更新。现在插件加载时会自动清理这一条空配置的 legacy insert（先备份 `cordis.patch.yml.bak-ghdfreedownload-*`）；若上次卸载失败已把本包从 `dsh.profile.bundles` 中移除，会一并补回并备份 `package.json`。不再需要用户手改 `cordis.patch.yml`。
 - **1.6.3**（12-15）新增 DSH 插件图标（蓝底白色下载图标），同步更新 `assets/icon-180.png`；`package.json` 声明 `icon` 指向 `assets/icon.webp`，插件列表不再显示默认蓝点图标，功能无变化
@@ -27,6 +28,8 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 *1.5.11 — no more raw "signal is aborted without reason": the client waits 25s before aborting, the host single-flights task reads, and the error pill now matches the composer width and is centered. 1.5.10 — README changelog synced through 1.5.9/1.5.8. 1.5.9 — no more false "Failed to fetch" right after an upgrade or page reload; engines.dsh now covers DSH 0.3.0-rc.2. 1.5.8 — npm package now ships cordis.patch.yml and screenshot assets. 1.5.7 — removing a task already dropped by Ghost Downloader no longer errors. 1.5.6 — marketplace listing.*
 </details>
+
+**1.6.6** — fixes unknown-size downloads (`ghd tasks` returns `progress: 0, fileSize: 0`, e.g. GitHub archives) showing a frozen 0% with no speed or downloaded bytes. For active tasks the host also reads Ghost Downloader's local browser-extension WebSocket `task_snapshot` (`127.0.0.1:14370`; port and pair token from `UserConfig.json`; silently falls back when unavailable) and merges its `receivedBytes` / `speed` into the task. The client shows downloaded bytes and speed, and shows "downloading" instead of a fake percentage while the total is unknown. Known-size tasks keep the existing percentage logic.
 
 **1.6.5** — closes a gap in the forced-download guard: uv commands that fetch their own Python runtime or toolchain (`uv python install`, `uv venv --python 3.13`, `uv tool install`, `uvx` / `uv tool run`) were not intercepted. `tools.guard` now blocks them and points to `ghd_download`; the prompt and README now say the package-manager allowance does not cover runtime/toolchain downloads. Normal dependency installs (`uv pip install`) and `uv venv --python <local-python-path>` are still allowed.
 
@@ -72,9 +75,9 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 ## 原理与限制 / How it works
 
-每 1.5 秒读一次 `ghd tasks` 的 JSON（没有活动任务时 5 秒一次，连续失败后 8 秒重试），链接来自 `%LOCALAPPDATA%\GhostDownloader\tasks.jsonl`。仅支持 Windows；GD 无响应或 ghd 不可用时显示错误（已有任务记录时头部会出现警示 `!`，展开可见原因；警示显示 5 秒后自动隐藏）；换源依赖 AI 找到可用镜像。
+每 1.5 秒读一次 `ghd tasks` 的 JSON（没有活动任务时 5 秒一次，连续失败后 8 秒重试），链接来自 `%LOCALAPPDATA%\GhostDownloader\tasks.jsonl`。有活动任务时还会只读连接 Ghost Downloader 浏览器扩展的本地 WebSocket（`127.0.0.1:14370`，端口 / 配对 token 来自 `UserConfig.json`）取 `task_snapshot`：`ghd tasks` 在总大小未知时只给 `progress: 0, fileSize: 0`，而快照里有 `receivedBytes` 和 `speed`；快照不可用时安静退回原有行为。仅支持 Windows；GD 无响应或 ghd 不可用时显示错误（已有任务记录时头部会出现警示 `!`，展开可见原因；警示显示 5 秒后自动隐藏）；换源依赖 AI 找到可用镜像。
 
-*Polls `ghd tasks` every 1.5s (5s when idle, 8s after repeated failures) and reads links from `%LOCALAPPDATA%\GhostDownloader\tasks.jsonl`. Windows only; GD/ghd problems are shown as an error (a `!` in the header when task rows exist, with details on expand; the warning auto-hides after 5s); switching sources depends on the AI finding a mirror.*
+*Polls `ghd tasks` every 1.5s (5s when idle, 8s after repeated failures) and reads links from `%LOCALAPPDATA%\GhostDownloader\tasks.jsonl`. While tasks are active it also opens a read-only local WebSocket to Ghost Downloader's browser-extension service (`127.0.0.1:14370`, port and pair token from `UserConfig.json`) for a `task_snapshot`: `ghd tasks` reports `progress: 0, fileSize: 0` when the total is unknown, whereas the snapshot carries `receivedBytes` and `speed`. If the snapshot is unavailable the plugin silently falls back. Windows only; GD/ghd problems are shown as an error (a `!` in the header when task rows exist, with details on expand; the warning auto-hides after 5s); switching sources depends on the AI finding a mirror.*
 
 ## 安装 / Install
 

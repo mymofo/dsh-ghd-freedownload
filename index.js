@@ -295,19 +295,109 @@ async function openPath(what, target) {
   return { ok: false, error: 'open.ps1 不存在，explorer 也启动失败' }
 }
 
-function shapeTask(task, urls) {
+const GHD_BROWSER_CONFIG = [
+  process.env.LOCALAPPDATA ? process.env.LOCALAPPDATA + '\\GhostDownloader\\UserConfig.json' : '',
+  process.env.APPDATA ? process.env.APPDATA + '\\GhostDownloader\\UserConfig.json' : '',
+].filter(Boolean)
+const BROWSER_TASK_PROTOCOL_VERSION = 2
+const BROWSER_EXTENSION_PORTS = [14370, 24370, 34370, 44370, 38370]
+
+function finiteNonNegative(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/**
+ * `ghd tasks` / `ghd task` 的 JSON 摘要在 fileSize 未知时只有 progress:0、fileSize:0，
+ * 连 speed / receivedBytes 都不带。GHD 的浏览器扩展 WebSocket（默认 14370）的
+ * task_snapshot 才带 toTaskSummary() 里的实时 receivedBytes 和 speed。
+ * 这个探针只读快照，失败时安静返回 null，绝不阻塞 /tasks。
+ */
+function readBrowserSnapshotOverWebSocket(port, token, timeoutMs) {
+  return new Promise((resolve) => {
+    if (typeof globalThis.WebSocket !== 'function') return resolve(null)
+    let ws
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { if (ws) ws.close() } catch (error) { /* ignore */ }
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(null), timeoutMs)
+    try {
+      ws = new globalThis.WebSocket('ws://127.0.0.1:' + port)
+    } catch (error) {
+      return finish(null)
+    }
+    ws.addEventListener('open', () => {
+      try {
+        ws.send(JSON.stringify({
+          type: 'hello',
+          protocolVersion: BROWSER_TASK_PROTOCOL_VERSION,
+          token,
+          extensionVersion: 'dsh-ghd-freedownload',
+          installType: 'dsh-plugin',
+        }))
+      } catch (error) { finish(null) }
+    })
+    ws.addEventListener('message', (event) => {
+      let data
+      try { data = JSON.parse(String(event.data)) } catch (error) { return }
+      if (data && data.type === 'hello_ack') {
+        try { ws.send(JSON.stringify({ type: 'subscribe_tasks' })) } catch (error) { finish(null) }
+      } else if (data && data.type === 'task_snapshot') {
+        finish(Array.isArray(data.tasks) ? data.tasks : [])
+      }
+    })
+    ws.addEventListener('error', () => finish(null))
+    ws.addEventListener('close', () => finish(null))
+  })
+}
+
+async function readBrowserTaskSnapshot() {
+  if (typeof globalThis.WebSocket !== 'function') return []
+  let config = null
+  for (const file of GHD_BROWSER_CONFIG) {
+    try {
+      config = JSON.parse(await readFile(file, 'utf8'))
+      break
+    } catch (error) { /* try next path */ }
+  }
+  const browser = config && config.Browser ? config.Browser : null
+  const token = browser && typeof browser.BrowserExtensionPairToken === 'string' ? browser.BrowserExtensionPairToken : ''
+  if (token === '') return []
+  const configuredPort = browser ? Number(browser.Port) : 0
+  const ports = [...new Set([configuredPort, ...BROWSER_EXTENSION_PORTS].filter((port) => Number.isInteger(port) && port > 0))]
+  for (const port of ports) {
+    const tasks = await readBrowserSnapshotOverWebSocket(port, token, 800)
+    if (tasks !== null) return tasks
+  }
+  return []
+}
+
+function shapeTask(task, urls, live) {
   const taskId = task && task.taskId ? task.taskId : ''
   const known = urls && taskId !== '' ? urls[taskId] : null
-  return {
+  const liveBytes = live ? finiteNonNegative(live.receivedBytes) : 0
+  const liveSpeed = live ? finiteNonNegative(live.speed) : 0
+  const liveProgress = live ? finiteNonNegative(live.progress) : 0
+  const liveFileSize = live ? finiteNonNegative(live.fileSize) : 0
+  const shaped = {
     taskId,
     name: task && task.name ? task.name : '',
     status: task && task.status ? task.status : 'unknown',
-    progress: task && typeof task.progress === 'number' ? task.progress : 0,
-    fileSize: task && typeof task.fileSize === 'number' ? task.fileSize : 0,
+    progress: Math.max(task && typeof task.progress === 'number' ? task.progress : 0, liveProgress),
+    fileSize: Math.max(task && typeof task.fileSize === 'number' ? task.fileSize : 0, liveFileSize),
     outputFolder: task && task.outputFolder ? task.outputFolder : '',
     url: known && typeof known.url === 'string' ? known.url : '',
     error: task && task.error ? task.error : null,
   }
+  if (live) {
+    shaped.receivedBytes = liveBytes
+    shaped.speed = liveSpeed
+  }
+  return shaped
 }
 
 /** 1.2 秒缓存：多标签 / 1.5 秒轮询不会把 ghd 进程堆起来。 */
@@ -333,12 +423,19 @@ function readTasks(force) {
       const run = await runGhd(['tasks'])
       const list = run.ok === true && Array.isArray(run.result) ? run.result : []
       const urls = await readUrlMap()
+      const liveTasks = list.some((item) => item && (item.status === 'running' || item.status === 'paused' || item.status === 'waiting'))
+        ? await readBrowserTaskSnapshot()
+        : []
+      const liveById = new Map()
+      for (const item of liveTasks) {
+        if (item && typeof item.taskId === 'string' && item.taskId !== '') liveById.set(item.taskId, item)
+      }
       const payload = {
         ok: run.ok === true,
         at: started,
         bin: resolveBin(),
         error: run.ok === true ? null : run.error,
-        tasks: list.map((task) => shapeTask(task, urls)),
+        tasks: list.map((task) => shapeTask(task, urls, liveById.get(task && task.taskId) || null)),
       }
       // 强制读取（操作后的刷新）可能比更早发起的普通轮询晚返回/早返回：只让更新的那次写缓存，旧结果不覆盖新结果。
       if (seq > cacheSeq) {

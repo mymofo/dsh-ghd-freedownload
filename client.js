@@ -200,10 +200,13 @@ window.__ModuleLoader__.load({
               var seen = seenActive.current
               var rows = (Array.isArray(data.tasks) ? data.tasks : []).map(function (task) {
                 var active = ACTIVE[task.status] === true && task.status !== 'failed'
-                var bytes = (task.progress || 0) / 100 * (task.fileSize || 0)
+                var hostBytes = typeof task.receivedBytes === 'number' && isFinite(task.receivedBytes) ? Math.max(0, task.receivedBytes) : null
+                var bytes = hostBytes !== null ? hostBytes : (task.progress || 0) / 100 * (task.fileSize || 0)
                 var last = previous[task.taskId]
                 var speed = 0
-                if (active && last && now > last.at) {
+                if (active && typeof task.speed === 'number' && isFinite(task.speed) && task.speed > 0) {
+                  speed = task.speed
+                } else if (active && last && now > last.at) {
                   if (bytes > last.bytes) {
                     speed = (bytes - last.bytes) / ((now - last.at) / 1000)
                     if (!(speed > 0)) speed = 0
@@ -326,6 +329,7 @@ window.__ModuleLoader__.load({
           label: one.task.name || one.task.taskId,
           failed: one.task.status === 'failed',
           paused: one.task.status === 'paused',
+          unknownCount: one.task.fileSize > 0 ? 0 : 1,
         }
       }
       var totalSize = 0
@@ -333,12 +337,14 @@ window.__ModuleLoader__.load({
       var speed = 0
       var failed = 0
       var paused = 0
+      var unknownCount = 0
       items.forEach(function (it) {
         totalSize += it.task.fileSize || 0
         done += it.bytes || 0
         speed += it.speed || 0
         if (it.task.status === 'failed') failed = failed + 1
         if (it.task.status === 'paused') paused = paused + 1
+        if (!(it.task.fileSize > 0)) unknownCount = unknownCount + 1
       })
       return {
         pct: totalSize > 0 ? done / totalSize * 100 : 0,
@@ -349,6 +355,7 @@ window.__ModuleLoader__.load({
         label: items.length + ' 个下载',
         failed: failed > 0,
         paused: paused === items.length,
+        unknownCount: unknownCount,
       }
     }
 
@@ -669,9 +676,11 @@ window.__ModuleLoader__.load({
       // 失败任务同样可以请 AI 找替代源（换源请求会说明是失败而非「太慢」）；已完成的任务不需要。
       var canReroute = task.status !== 'completed'
       var pct = failed ? Math.max(0, Math.min(100, task.progress || 0)) : (isDone ? 100 : Math.max(0, Math.min(100, task.progress || 0)))
-      var meta = [pct.toFixed(1) + '%']
+      var unknownSize = active && !(task.fileSize > 0)
+      var meta = [unknownSize ? '下载中' : pct.toFixed(1) + '%']
       // 已下载 / 总大小：数字形式，例如「1.3 GB / 3.1 GB」
       if (task.fileSize > 0) meta.push(formatBytes(item.bytes) + ' / ' + formatBytes(task.fileSize))
+      else if (unknownSize && item.bytes > 0) meta.push('已下载 ' + formatBytes(item.bytes))
       if (failed) {
         meta.push('失败')
       } else if (isDone) {
@@ -1418,7 +1427,11 @@ window.__ModuleLoader__.load({
       var total = []
       if (liveCount > 1) total.push(liveCount + ' 个下载')
       if (liveCount === 0 && !finished.failed) total.push('已完成')
-      if (finished.totalBytes > 0) total.push(formatBytes(finished.doneBytes) + ' / ' + formatBytes(finished.totalBytes))
+      if (finished.unknownCount > 0) {
+        if (finished.doneBytes > 0) total.push('已下载 ' + formatBytes(finished.doneBytes))
+      } else if (finished.totalBytes > 0) {
+        total.push(formatBytes(finished.doneBytes) + ' / ' + formatBytes(finished.totalBytes))
+      }
       if (s.speed > 0) total.push(formatBytes(s.speed) + '/s')
       if (s.remaining > 0 && liveCount > 0) total.push('剩 ' + formatEta(s.remaining))
       if (finished.failed) total.push('有失败')
@@ -1431,11 +1444,13 @@ window.__ModuleLoader__.load({
         // 只有真正完成的任务才是 ✓ / 100%；失败任务必须显示它停下的真实进度和「失败」，不能伪装成已完成。
         var segDone = status === 'completed'
         var segFailed = status === 'failed'
+        var segUnknown = !segDone && !segFailed && !(item.task.fileSize > 0)
         var one = segDone ? 100 : Math.max(0, Math.min(100, item.task.progress || 0))
-        var segLabel = segDone ? '✓' : segFailed ? '失败' : Math.round(one) + '%'
+        var segLabel = segDone ? '✓' : segFailed ? '失败' : segUnknown ? (item.bytes > 0 ? formatBytes(item.bytes) : '下载中') : Math.round(one) + '%'
         var segTitle = item.task.name || item.task.taskId
         if (segDone) segTitle += ' · 已完成'
         else if (segFailed) segTitle += ' · 失败 · ' + Math.round(one) + '%'
+        else if (segUnknown) segTitle += ' · 已下载 ' + formatBytes(item.bytes) + '（总大小未知）'
         else segTitle += ' · ' + Math.round(one) + '%'
         if (item.task.fileSize > 0) segTitle += ' · ' + formatBytes(item.bytes) + ' / ' + formatBytes(item.task.fileSize)
         segNodes.push(
@@ -1554,7 +1569,7 @@ window.__ModuleLoader__.load({
             role: 'button',
             tabIndex: 0,
             'aria-expanded': expanded ? 'true' : 'false',
-            'aria-label': '下载任务：' + s.label + (liveCount > 0 ? '，进度 ' + Math.round(pct) + '%' : '') + (expanded ? '，点击收起' : '，点击展开'),
+            'aria-label': '下载任务：' + s.label + (liveCount > 0 ? (s.unknownCount > 0 && s.doneBytes > 0 ? '，已下载 ' + formatBytes(s.doneBytes) + '（总大小未知）' : '，进度 ' + Math.round(pct) + '%') : '') + (expanded ? '，点击收起' : '，点击展开'),
             title: (expanded ? '点击收起' : '点击展开全部任务') + (stateErrorText === '' ? '' : ' · ' + stateErrorText),
           },
           h(Ring, { pct: pct, color: ringColor }),

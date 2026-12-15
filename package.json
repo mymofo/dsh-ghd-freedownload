@@ -1,6 +1,6 @@
 {
   "name": "dsh-ghd-freedownload",
-  "version": "1.6.5",
+  "version": "1.6.6",
   "description": "DSH 里的 Ghost Downloader 下载进度药丸，需先安装并启动 Ghost Downloader。 Download-progress pill for Ghost Downloader in DSH; requires Ghost Downloader to be installed and running.",
   "icon": "./assets/icon.webp",
   "license": "MIT",

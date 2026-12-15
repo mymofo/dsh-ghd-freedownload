@@ -2,6 +2,10 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 1.6.6 — 2026-12-15
+- 修复：总大小未知的任务（`ghd tasks` 返回 `progress: 0, fileSize: 0`，例如 GitHub archive 下载）药丸只显示 0%、没有速度、没有已下载字节。host 在有活动任务时会额外读取 Ghost Downloader 浏览器扩展的本地 WebSocket `task_snapshot`（`127.0.0.1:14370`，端口和配对 token 读 `UserConfig.json`；读不到时安静退回 `ghd tasks`），把 `receivedBytes` / `speed` 合并进任务；client 改用这两个字段显示已下载字节和速度，总大小未知时显示「下载中」而不是假百分数。已知总大小的任务沿用原百分比算法。
+- 测试：新增 `test-live-progress.mjs` 对真实 GHD 活动任务验证 unknown-size 任务带上了 `receivedBytes` / `speed`；legacy migration 6 项、host registration 1 项、takeover 6 项复跑通过。
+
 ## 1.6.5 — 2026-12-15
 - 修复强制下载接管漏拦：`uv python install`、`uv venv --python 3.13`、`uv tool install` / `uv tool run`、`uvx` 等会自行下载 Python 运行时或工具链的命令此前不被 `tools.guard` 拦截，结果绕过了 Ghost Downloader。现在这些命令会在执行前被拦并提示先用 `ghd_download` 下载，再解压用本地路径（如 `uv venv --python D:\tools\python\...\python.exe`）。
 - 文档：系统提示与 README 明确「包管理器安装普通依赖」的豁免不包含下载独立运行时/工具链；`uv pip install` 普通依赖、以及指向本地已下载解释器的 `uv venv --python <本地路径>` 仍放行。

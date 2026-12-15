@@ -2,6 +2,9 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 1.6.2 — 2026-12-15
+- 修复：npm 发布物 `package.json` 版本字段遗留写成 `1.6.01`，导致安装后版本识别与 npm 上的 `1.6.1` 不一致。补齐为规范 semver 并重新发布 `1.6.2`，功能与 `1.6.1` 相同。
+
 ## 1.6.1 — 2026-12-15
 - 功能：强制下载接管——新增 `ghd_download` 工具（批量提交 HTTP(S)/magnet/ed2k 链接，直接 `ghd add`，不探测不测速）、系统提示强约束（找到链接立即提交，禁止 curl/wget/iwr/irm/requests/fetch/测速/HEAD/GET/ghd probe/shell ghd add）、`tools.guard` 拦截 shell/run_code 探测命令与直链 `web_fetch`、DSH Desktop 外部 http(s) `dsh-desktop:file-save` 接管（blob/本地地址保留原逻辑）；`package.json` files 补 `takeover.js`。
 - 功能：强制下载接管新增「用后清理」规则——下载的临时中间产物在智能体使用、应用、安装、解压或验证完成后，如用户未要求保留且不是最终交付物/运行依赖，必须直接删除下载原始文件及自建临时解压目录/中间文件并告知用户；界面「清理」不删除磁盘文件，guard 放行正常删除命令。

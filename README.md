@@ -9,6 +9,7 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 ## 更新日志 / Changelog
 
+- **1.6.3**（12-15）新增 DSH 插件图标（蓝底白色下载图标），同步更新 `assets/icon-180.png`；`package.json` 声明 `icon` 指向 `assets/icon.webp`，插件列表不再显示默认蓝点图标，功能无变化
 - **1.6.2**（12-15）修复 npm 发布包 `package.json` 版本字段残留为 `1.6.01` 的问题，统一为规范 semver，功能与 1.6.1 相同
 - **1.6.1**（12-15）修复后装/重装 GD 仍需重启 DSH、已有任务记录时错误完全不显示、失败任务在折叠药丸里显示成 ✓、超宽药丸溢出槽位、折叠段数按旧宽度过早收缩、操作失败透出英文原文、底部提示被旧计时器提前清空；错误警示 5 秒后自动隐藏，已结束任务增加界面清理提醒与「清理 N」按钮；修正 package.json 描述乱码与 README 路径/取消说明；读取 host / ghd 报错不再清空进行中/保留的任务并按 8 秒退避，非 JSON 或 HTTP 失败显示状态码，失败任务可换源（草稿附失败原因），补齐 AI 通知结果提示、无障碍语义与无文件名任务的「打开」保护；新增强制下载接管：`ghd_download` 工具、系统提示、shell/run_code/web_fetch 探测拦截，以及 DSH Desktop 外链 file-save 包装；下载的中间产物在智能体使用/安装完成后如无需保留须直接删除；UI 进一步打磨：进行中蓝 / 完成绿 / 失败红语义色贯通环形、折叠段、进度条与百分比，按钮补齐悬停/按下/禁用与键盘聚焦反馈，窄屏清理按钮收缩为图标+数字，折叠态可见清理 toast 与错误提示，头部支持 Tab + Enter/空格展开收起
 - **1.5.11**（12-15）修复误报 `signal is aborted without reason`：前端 25 秒才中止、host 读任务单飞防进程堆积；错误提示条改为与输入框同宽居中

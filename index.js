@@ -11,12 +11,14 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { TAKEOVER_PROMPT, PROMPT_SECTION, createGhdDownloadTool, createDownloadGuard, installDesktopTakeover } from './takeover.js'
 
 /** 打开/定位用的 PowerShell 脚本，和本文件同目录（插件一起分发）。 */
 const OPEN_SCRIPT = fileURLToPath(new URL('./open.ps1', import.meta.url))
 
 export const name = 'ghd-freedownload'
-export const inject = ['webServer']
+export const inject = ['webServer', 'tools', 'systemPrompt']
 
 /** ghd.exe 的候选路径（GD 原地升级或换盘重装时按顺序兜底）。 */
 const CANDIDATES = [
@@ -69,23 +71,45 @@ async function readUrlMap() {
 
 let cachedBin
 function resolveBin() {
-  if (cachedBin !== undefined && (cachedBin === 'ghd' || existsSync(cachedBin))) return cachedBin
+  if (cachedBin !== undefined) {
+    // 缓存的绝对路径仍存在就直接用；升级/卸载后路径失效则清掉重新扫描。
+    if (cachedBin !== 'ghd' && existsSync(cachedBin)) return cachedBin
+    cachedBin = undefined
+  }
   for (const candidate of CANDIDATES) {
     if (typeof candidate === 'string' && candidate !== '' && existsSync(candidate)) {
       cachedBin = candidate
       return cachedBin
     }
   }
-  cachedBin = 'ghd'
+  // 故意不缓存 'ghd' 兜底：用户刚装好 GD 时下一次调用就会重新扫到默认路径，不用重启 DSH。
   return 'ghd'
 }
 
-/** 跑一次 ghd，解析它的 stdout JSON。永不抛异常。 */
+/**
+ * 跑一次 ghd，解析它的 stdout JSON。永不抛异常。
+ * 超时 20 秒：前端的请求超时是 25 秒（client.js REQUEST_TIMEOUT_MS），必须比这里长，
+ * 这样 ghd 卡住时由 host 返回 {"ok":false,"error":"ghd timed out"}，而不是前端先 abort 拿到浏览器的 AbortError。
+ */
+/** 子进程环境兜底：测试/服务环境缺少 USERPROFILE 等变量时 ghd 也能定位配置目录。 */
+function ghdEnv() {
+  const env = { ...process.env }
+  const home = env.USERPROFILE || 'C:\\Users\\Administrator'
+  if (!env.USERPROFILE) env.USERPROFILE = home
+  if (!env.USERNAME) env.USERNAME = 'Administrator'
+  if (!env.HOME) env.HOME = home
+  if (!env.LOCALAPPDATA) env.LOCALAPPDATA = home + '\\AppData\\Local'
+  if (!env.APPDATA) env.APPDATA = home + '\\AppData\\Roaming'
+  if (!env.TEMP) env.TEMP = env.LOCALAPPDATA + '\\Temp'
+  if (!env.TMP) env.TMP = env.TEMP
+  return env
+}
+
 function runGhd(args, timeoutMs = 20000) {
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(resolveBin(), args, { windowsHide: true })
+      child = spawn(resolveBin(), args, { windowsHide: true, env: ghdEnv() })
     } catch (error) {
       resolve({ ok: false, error: String(error) })
       return
@@ -144,6 +168,52 @@ function runGhd(args, timeoutMs = 20000) {
  *   - 定位文件时顺带在资源管理器里选中该文件。
  * 进程 detached + 隐藏控制台：不阻塞宿主，也不闪黑框。
  */
+/**
+ * 把一组下载链接直接提交给 ghd（不探测、不测速）。
+ * request: { urls: string[], folder?: string, name?: string, headers?: string[], conflict?: 'keep'|'overwrite' }
+ */
+export async function submitDownloadRequest(request) {
+  const urls = request && Array.isArray(request.urls) ? request.urls.filter((u) => typeof u === 'string' && u.trim() !== '') : []
+  if (urls.length === 0) return { ok: false, error: 'urls 不能为空' }
+  const args = ['add']
+  if (request && typeof request.folder === 'string' && request.folder.trim() !== '') args.push('-o', request.folder.trim())
+  if (request && typeof request.name === 'string' && request.name.trim() !== '') {
+    if (urls.length !== 1) return { ok: false, error: 'name 只能在只提交一个 URL 时使用' }
+    args.push('--name', request.name.trim())
+  }
+  if (request && Array.isArray(request.headers)) {
+    for (const header of request.headers) {
+      if (typeof header !== 'string' || !header.includes(':')) return { ok: false, error: 'headers 每项必须形如 "Name: value"' }
+      args.push('-H', header)
+    }
+  }
+  if (request && typeof request.conflict === 'string' && request.conflict !== '') {
+    if (request.conflict !== 'keep' && request.conflict !== 'overwrite') return { ok: false, error: 'conflict 只能是 keep 或 overwrite' }
+    args.push('--conflict', request.conflict)
+  }
+  args.push(...urls)
+  const run = await runGhd(args, 30000)
+  if (run.ok !== true) return { ok: false, error: run.error || 'ghd add 失败' }
+  const items = Array.isArray(run.result) ? run.result : []
+  const taskIds = items.map((item) => item && typeof item.taskId === 'string' ? item.taskId : '').filter(Boolean)
+  if (taskIds.length === 0) return { ok: false, error: 'ghd 未返回任务 ID' }
+  return { ok: true, taskIds, items }
+}
+
+/** 提交并经 ghd wait 等待完成；Desktop 保存接管用。返回 { ok, path, taskId, name, outputFolder }。 */
+export async function downloadViaGhdAndWait(request) {
+  const submitted = await submitDownloadRequest(request)
+  if (submitted.ok !== true) return submitted
+  const taskId = submitted.taskIds[0]
+  try { await runGhd(['wait', taskId], 30 * 60 * 1000) } catch (error) { return { ok: false, error: String(error) } }
+  const payload = await readTasks(true)
+  const task = payload.tasks.find((row) => row.taskId === taskId)
+  if (!task) return { ok: false, error: '下载完成后未找到任务 ' + taskId }
+  if (task.status !== 'completed') return { ok: false, error: task.error || ('任务未完成：' + task.status), taskId }
+  if (!task.outputFolder || !task.name) return { ok: false, error: '任务已完成但缺少输出路径', taskId }
+  return { ok: true, taskId, name: task.name, outputFolder: task.outputFolder, path: task.outputFolder.replace(/[\\/]+$/, '') + '\\' + task.name }
+}
+
 function runOpenScript(what, target) {
   return new Promise((resolve) => {
     let child
@@ -239,25 +309,49 @@ function shapeTask(task, urls) {
   }
 }
 
-/** 1.2 秒缓存：多标签/2 秒轮询不会把 ghd 进程堆起来。 */
+/** 1.2 秒缓存：多标签 / 1.5 秒轮询不会把 ghd 进程堆起来。 */
 const CACHE_MS = 1200
 let cache = { at: 0, payload: null }
+/** 读取序号：每发起一次读取就 +1，用来判断谁的结果更新（比 Date.now() 更可靠——同一毫秒内发起的两次读取时间戳会相等，旧结果就可能覆盖新结果）。 */
+let readSeq = 0
+/** 当前缓存里 payload 对应的读取序号。 */
+let cacheSeq = 0
+/** 进行中的非强制读取：并发的轮询/多标签共用同一次 ghd 调用。ghd 变慢时不会再越堆越多进程把它拖得更慢。 */
+let inflight = null
 
-async function readTasks(force) {
-  const now = Date.now()
-  if (force !== true && cache.payload !== null && now - cache.at < CACHE_MS) return cache.payload
-  const run = await runGhd(['tasks'])
-  const list = run.ok === true && Array.isArray(run.result) ? run.result : []
-  const urls = await readUrlMap()
-  const payload = {
-    ok: run.ok === true,
-    at: now,
-    bin: resolveBin(),
-    error: run.ok === true ? null : run.error,
-    tasks: list.map((task) => shapeTask(task, urls)),
-  }
-  cache = { at: now, payload }
-  return payload
+function readTasks(force) {
+  const started = Date.now()
+  const seq = ++readSeq
+  if (force !== true && cache.payload !== null && started - cache.at < CACHE_MS) return Promise.resolve(cache.payload)
+  if (force !== true && inflight !== null) return inflight
+  // 强制刷新（动作后的重读）开始后，更早的普通轮询结果已经过期：后续普通读取不再复用它。
+  if (force === true) inflight = null
+  let task
+  task = (async () => {
+    try {
+      const run = await runGhd(['tasks'])
+      const list = run.ok === true && Array.isArray(run.result) ? run.result : []
+      const urls = await readUrlMap()
+      const payload = {
+        ok: run.ok === true,
+        at: started,
+        bin: resolveBin(),
+        error: run.ok === true ? null : run.error,
+        tasks: list.map((task) => shapeTask(task, urls)),
+      }
+      // 强制读取（操作后的刷新）可能比更早发起的普通轮询晚返回/早返回：只让更新的那次写缓存，旧结果不覆盖新结果。
+      if (seq > cacheSeq) {
+        cacheSeq = seq
+        cache = { at: started, payload }
+      }
+      return payload
+    } finally {
+      if (inflight === task) inflight = null
+    }
+  })()
+  // 只有普通轮询走 inflight；force（动作后的强制刷新）必须重新读，否则会拿到动作前的旧任务列表。
+  if (force !== true) inflight = task
+  return task
 }
 
 function sendJson(res, status, payload) {
@@ -326,7 +420,8 @@ async function handle(req, res) {
     const payload = await readTasks(true)
     // ghd 已经把任务丢掉时（常见于 GD 重启或清空历史），remove 会报
     // "No task with ID ..."。这不是失败，而是目标状态已达成，按成功处理并让前端把行移除。
-    const gone = run.ok !== true && /No task with ID/i.test(String(run.error || ''))
+    // 只对 remove 这样放行：pause / start 遇到同一条报错仍是真失败，不能吞掉。
+    const gone = op === 'remove' && run.ok !== true && /No task with ID/i.test(String(run.error || ''))
     const ok = run.ok === true || gone
     sendJson(res, ok ? 200 : 500, {
       ok,
@@ -399,6 +494,38 @@ async function handle(req, res) {
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
+/** 安装强制接管：system prompt + ghd_download 工具 + shell/web_fetch guard + Desktop file-save 包装。 */
+function installTakeover(scope) {
+  const disposers = []
+  const add = (value) => {
+    if (typeof value === 'function') disposers.push(value)
+    else if (value && typeof value.dispose === 'function') disposers.push(() => value.dispose())
+  }
+  if (scope.systemPrompt && typeof scope.systemPrompt.section === 'function') {
+    add(scope.systemPrompt.section({ name: PROMPT_SECTION, order: 480, text: TAKEOVER_PROMPT }))
+  }
+  if (scope.tools && typeof scope.tools.register === 'function') {
+    add(scope.tools.register(createGhdDownloadTool({ submit: submitDownloadRequest })))
+  }
+  if (scope.tools && typeof scope.tools.guard === 'function') {
+    add(scope.tools.guard(createDownloadGuard()))
+  }
+  try {
+    const require = createRequire(import.meta.url)
+    const electron = require('electron')
+    const installed = installDesktopTakeover(electron, downloadViaGhdAndWait)
+    if (installed && installed.installed === true) add(installed.dispose)
+  } catch (error) { /* 非 Electron 环境（CLI/测试）：跳过 Desktop 接管 */ }
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      try { dispose() } catch (error) { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ */
 export function apply(ctx) {
   ctx.effect(() => {
     const dispose = ctx.webServer.register({
@@ -409,6 +536,19 @@ export function apply(ctx) {
     return () => {
       if (typeof dispose === 'function') dispose()
       cache = { at: 0, payload: null }
+      cacheSeq = 0
+      inflight = null
     }
   }, 'ghd-freedownload: routes')
+
+  const registerTakeover = (scope) => {
+    scope.effect(() => installTakeover(scope), 'ghd-freedownload: takeover')
+  }
+  try {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['tools', 'systemPrompt'], registerTakeover)
+    } else if (ctx.tools && ctx.systemPrompt && typeof ctx.effect === 'function') {
+      registerTakeover(ctx)
+    }
+  } catch (error) { /* 没有 tools/systemPrompt 服务时不阻塞进度药丸 */ }
 }

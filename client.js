@@ -6,7 +6,7 @@
  *  - 点击展开，列出全部任务（超过 4 个时在卡片内部滚动，行底色填充表示进度）
  *  - 每个任务是「取消」按钮：点一下变「确认删除 / 算了」，确认后停止任务并删除文件
  *  - 背景取系统 Canvas 色，随明暗主题自适应，不会透出下层对话文字
- * 数据来自 host 半的 /ghd-freedownload/tasks，每 1.5 秒拉一次；页面隐藏时停轮询。
+ * 数据来自 host 半的 /ghd-freedownload/tasks，每 1.5 秒拉一次；页面隐藏时暂停拉取（仅定时检查可见性）。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-ghd-freedownload',
@@ -20,9 +20,14 @@ window.__ModuleLoader__.load({
     var FAIL_POLL_MS = 8000
     var MAX_SEGS = 3
     var RECENT_MS = 120000
+    // 错误提示（空态错误胶囊 / 头部 ! / 展开区错误行）只在出错时显示 5 秒，随后自动让位，避免长期占着界面。
+    var ERROR_NOTICE_MS = 5000
     var LS_KEY = 'dsh-ghd-freedownload.expanded'
     // 低于这个速度就认为「这个源太慢」，在行内直接给出「换源」按钮
     var SLOW_BPS = 200 * 1024
+    // 必须比 host 半 runGhd 的 20 秒超时更长（见 index.js）：ghd 偶尔慢一点时让 host 先给出正常 JSON（含它自己的超时错误），
+    // 否则客户端先 abort，只会拿到浏览器原文 "signal is aborted without reason"，也看不到 host 的真实结果。
+    var REQUEST_TIMEOUT_MS = 25000
 
     function formatBytes(n) {
       if (!n || n <= 0) return '0 B'
@@ -52,6 +57,33 @@ window.__ModuleLoader__.load({
     var STATUS_LABEL = { running: '下载中', paused: '已暂停', waiting: '排队中', failed: '失败' }
     var ACTIVE = { running: true, paused: true, waiting: true, failed: true }
 
+    function errorText(error) {
+      if (error && typeof error === 'object' && error.message) return String(error.message)
+      return String(error === undefined || error === null ? '' : error)
+    }
+
+    function isAbortError(error) {
+      var name = error && typeof error === 'object' && error.name ? String(error.name) : ''
+      return name === 'AbortError' || name === 'TimeoutError' || /aborted|abort error/i.test(errorText(error))
+    }
+
+    /** 底层异常 → 用户看得懂的原因；不把 "signal is aborted without reason" / "Failed to fetch" 这类浏览器原文直接上屏。 */
+    function describeProgressError(error) {
+      var text = errorText(error)
+      if (isAbortError(error) || /timed out|timeout/i.test(text)) return '读取进度超时：Ghost Downloader 没有响应'
+      if (/Failed to fetch|NetworkError|Load failed|fetch failed/i.test(text)) return '无法连接本地服务，请稍后重试'
+      return text
+    }
+
+    /** 渲染层统一的错误文案：无任务的空态和「有任务记录时的错误条」共用，避免一处翻译了另一处还露原文。 */
+    function friendlyProgressError(error) {
+      var reason = describeProgressError(error)
+      if (/ENOENT|ghd\.exe 不存在|spawn ghd/i.test(reason)) {
+        reason = '没找到 Ghost Downloader（ghd.exe）：请先安装并启动 GD，或在环境变量 GHD_BIN 指定路径'
+      }
+      return reason
+    }
+
     function useGhdTasks() {
       var pair = React.useState({ tasks: [], error: null, loaded: false })
       var value = pair[0]
@@ -67,6 +99,7 @@ window.__ModuleLoader__.load({
         var timer = null
         var busy = false
         var fails = 0
+        var lastRowCount = 0
 
         function schedule(ms) {
           if (!alive) return
@@ -82,27 +115,90 @@ window.__ModuleLoader__.load({
           }
           if (busy) return
           busy = true
+          var settled = false
           var controller = typeof AbortController === 'function' ? new AbortController() : null
           var guard = window.setTimeout(function () {
-            busy = false
+            if (settled) return
+            // 客户端自己的超时：先 abort 收回连接，再记一次失败；abort 触发的 catch 会被 settled 挡下，不重复计数。
             if (controller) {
-              try { controller.abort() } catch (error) { /* 忽略 */ }
+              try { controller.abort(new Error('ghd tasks request timed out')) } catch (error) { /* 忽略 */ }
             }
-            schedule(FAIL_POLL_MS)
-          }, 12000)
-          fetch('/ghd-freedownload/tasks', controller ? { cache: 'no-store', signal: controller.signal } : { cache: 'no-store' })
-            .then(function (response) { return response.json() })
+            failRequest(true, null)
+          }, REQUEST_TIMEOUT_MS)
+
+          function failRequest(timeout, error) {
+            if (settled) return
+            settled = true
+            window.clearTimeout(guard)
+            busy = false
+            if (!alive) return
+            fails = fails + 1
+            // 刚重启 / 刷新时 host 半可能还没挂上路由，前两次失败先当作「还在连」，按正常节奏重试
+            if (fails >= 3) {
+              var reason = timeout
+                ? '读取进度超时：Ghost Downloader 没有响应'
+                : describeProgressError(error)
+              setValue(function (previous) {
+                return {
+                  tasks: previous.tasks || [],
+                  error: reason,
+                  loaded: true,
+                }
+              })
+              schedule(FAIL_POLL_MS)
+            } else {
+              schedule(POLL_MS)
+            }
+          }
+
+          var request
+          try {
+            request = fetch('/ghd-freedownload/tasks', controller ? { cache: 'no-store', signal: controller.signal } : { cache: 'no-store' })
+          } catch (error) {
+            failRequest(false, error)
+            return
+          }
+          request
+            .then(function (response) {
+              var httpStatus = response && typeof response.status === 'number' ? response.status : 0
+              return Promise.resolve()
+                .then(function () { return response.json() })
+                .then(
+                  function (data) {
+                    if (data !== null && typeof data === 'object') return data
+                    return { ok: false, error: '本地服务返回异常（HTTP ' + (httpStatus || '未知') + '）' }
+                  },
+                  function () {
+                    return { ok: false, error: '本地服务返回异常（HTTP ' + (httpStatus || '未知') + '）' }
+                  }
+                )
+            })
             .then(function (data) {
+              if (settled === true) return
+              settled = true
               window.clearTimeout(guard)
               busy = false
               fails = 0
               if (!alive) return
+              if (data.ok !== true) {
+                var hostReason = data.error ? friendlyProgressError(data.error) : '读取进度失败'
+                // host / ghd 报错属于「暂时读不到」，沿用上一轮任务，不能清掉进行中的行，并按失败节奏退避重试。
+                setValue(function (previous) {
+                  return {
+                    tasks: previous.tasks || [],
+                    error: hostReason,
+                    loaded: true,
+                  }
+                })
+                schedule(lastRowCount > 0 ? FAIL_POLL_MS : IDLE_POLL_MS)
+                return
+              }
               var now = Date.now()
               var previous = samples.current
               var next = {}
               var finishedAt = finished.current
               var seen = seenActive.current
-              var rows = (data.tasks || []).map(function (task) {
+              var rows = (Array.isArray(data.tasks) ? data.tasks : []).map(function (task) {
                 var active = ACTIVE[task.status] === true && task.status !== 'failed'
                 var bytes = (task.progress || 0) / 100 * (task.fileSize || 0)
                 var last = previous[task.taskId]
@@ -159,34 +255,19 @@ window.__ModuleLoader__.load({
               }
               var live = rows.filter(function (row) { return row.active === true })
               samples.current = next
-              setValue({ tasks: rows, error: data.ok === true ? null : data.error, loaded: true })
+              lastRowCount = rows.length
+              setValue({ tasks: rows, error: null, loaded: true })
               schedule(live.length > 0 ? POLL_MS : IDLE_POLL_MS)
             })
             .catch(function (error) {
-              window.clearTimeout(guard)
-              busy = false
-              if (!alive) return
-              fails = fails + 1
-              // 刚重启 / 刷新时 host 半可能还没挂上路由，前两次失败先当作「还在连」，8 秒后再说
-              if (fails >= 3) {
-                setValue(function (previous) {
-                  return {
-                    tasks: previous.tasks || [],
-                    error: String(error && error.message ? error.message : error),
-                    loaded: true,
-                  }
-                })
-                schedule(FAIL_POLL_MS)
-              } else {
-                schedule(POLL_MS)
-              }
+              failRequest(isAbortError(error), error)
             })
         }
 
         function onVisible() {
           if (!alive) return
           if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-            busy = false
+            // 不强行清 busy：若切回来的瞬间还有请求在飞，让它自然结束并排下一次；否则两个请求的迟到回调会互相踩状态。
             schedule(0)
           }
         }
@@ -211,13 +292,25 @@ window.__ModuleLoader__.load({
       if (deleteFiles === true) endpoint = endpoint + '&deleteFiles=1'
       try {
         fetch(endpoint, { method: 'POST' })
-          .then(function (response) { return response.json() })
-          .then(function (data) {
-            if (data && data.ok === false) fail(data.error || '操作失败')
+          .then(function (response) {
+            // 代理/网关卡可能返回 HTML 或空响应：解析失败也只给简洁的 HTTP 提示，不把 SyntaxError 原文抛给用户。
+            return response.json().then(
+              function (data) { return { status: response.status, data: data } },
+              function () { return { status: response.status, data: null } }
+            )
           })
-          .catch(function (error) { fail(String(error)) })
+          .then(function (result) {
+            var data = result.data
+            if (data === null || data === undefined || typeof data !== 'object') {
+              fail('操作失败（HTTP ' + result.status + '）')
+              return
+            }
+            if (data.ok === false) fail(data.error || '操作失败')
+            else if (data.ok !== true) fail('操作失败（HTTP ' + result.status + '）')
+          })
+          .catch(function (error) { fail(describeProgressError(error)) })
       } catch (error) {
-        fail(String(error))
+        fail(describeProgressError(error))
       }
     }
 
@@ -261,20 +354,20 @@ window.__ModuleLoader__.load({
 
     function Ring(props) {
       var pct = Math.max(0, Math.min(100, props.pct || 0))
-      var r = 5.4
+      var r = 5.5
       var c = 2 * Math.PI * r
       var on = c * pct / 100
       return h(
         'svg',
-        { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': 'true', style: { flex: '0 0 auto', marginRight: 1 } },
-        h('circle', { cx: 7, cy: 7, r: r, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, opacity: 0.22 }),
+        { width: 15, height: 15, viewBox: '0 0 14 14', 'aria-hidden': 'true', style: { flex: '0 0 auto', marginRight: 2, color: props.color || 'inherit', transition: 'color 200ms ease' } },
+        h('circle', { cx: 7, cy: 7, r: r, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, opacity: 0.24 }),
         h('circle', {
           cx: 7,
           cy: 7,
           r: r,
           fill: 'none',
           stroke: 'currentColor',
-          strokeWidth: 1.7,
+          strokeWidth: 1.8,
           strokeLinecap: 'round',
           strokeDasharray: on + ' ' + c,
           transform: 'rotate(-90 7 7)',
@@ -287,6 +380,7 @@ window.__ModuleLoader__.load({
       display: 'flex',
       flexDirection: 'column',
       alignSelf: 'center',
+      boxSizing: 'border-box',
       // 占满对话框宽度，窗口变窄时跟着自适应收窄：少换行、少一层高度
       width: '100%',
       maxWidth: '100%',
@@ -294,19 +388,22 @@ window.__ModuleLoader__.load({
       margin: '1px auto',
       background: 'Canvas',
       color: 'CanvasText',
-      border: '1px solid rgba(128,128,128,0.32)',
+      border: '1px solid rgba(128,128,128,0.30)',
       boxShadow: '0 2px 10px rgba(0,0,0,0.10)',
       font: '12px/1.2 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
       overflow: 'hidden',
       pointerEvents: 'auto',
+      transition: 'border-radius 180ms ease, box-shadow 200ms ease, border-color 160ms ease',
     }
 
     var headStyle = {
       display: 'flex',
       alignItems: 'center',
       flexWrap: 'nowrap',
-      gap: 7,
-      padding: '4px 10px 4px 9px',
+      gap: 8,
+      padding: '5px 10px 5px 10px',
+      minHeight: 26,
+      boxSizing: 'border-box',
       cursor: 'pointer',
       userSelect: 'none',
       minWidth: 0,
@@ -353,12 +450,12 @@ window.__ModuleLoader__.load({
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',
-      opacity: 0.86,
+      opacity: 0.92,
     }
 
     var segPctStyle = {
       flex: '0 0 auto',
-      opacity: 0.5,
+      opacity: 0.68,
       fontSize: 11.5,
       fontVariantNumeric: 'tabular-nums',
     }
@@ -369,7 +466,7 @@ window.__ModuleLoader__.load({
       maxWidth: 300,
       overflow: 'hidden',
       textOverflow: 'ellipsis',
-      opacity: 0.5,
+      opacity: 0.64,
       fontSize: 11.5,
       fontVariantNumeric: 'tabular-nums',
       whiteSpace: 'nowrap',
@@ -377,7 +474,7 @@ window.__ModuleLoader__.load({
 
     var chevStyle = {
       flex: '0 0 auto',
-      opacity: 0.42,
+      opacity: 0.55,
       display: 'flex',
       transition: 'transform 200ms ease',
     }
@@ -399,14 +496,28 @@ window.__ModuleLoader__.load({
 
     var warnStyle = {
       flex: '0 0 auto',
-      width: 13,
-      height: 13,
+      boxSizing: 'border-box',
+      width: 14,
+      height: 14,
       borderRadius: 7,
-      border: '1px solid rgba(210,90,80,0.85)',
-      fontSize: 9,
-      lineHeight: '11px',
+      border: '1px solid rgba(210,90,80,0.62)',
+      background: 'rgba(210,90,80,0.12)',
+      color: 'rgb(210,90,80)',
+      fontSize: 10,
+      fontWeight: 700,
+      lineHeight: '12px',
       textAlign: 'center',
-      opacity: 0.9,
+      opacity: 1,
+    }
+
+    var errTextStyle = {
+      flex: '1 1 auto',
+      minWidth: 0,
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      fontWeight: 500,
+      opacity: 0.88,
     }
 
     function noFocus(event) {
@@ -415,18 +526,20 @@ window.__ModuleLoader__.load({
 
     var hintStyle = {
       flex: '0 0 auto',
-      padding: '4px 10px 6px',
-      fontSize: 11,
-      lineHeight: '15px',
-      opacity: 0.6,
+      padding: '5px 10px 7px',
+      fontSize: 11.5,
+      lineHeight: '16px',
+      opacity: 0.74,
       whiteSpace: 'normal',
+      overflowWrap: 'anywhere',
+      textAlign: 'center',
       borderTop: '1px solid rgba(128,128,128,0.14)',
     }
 
     var bodyStyle = {
       display: 'flex',
       flexDirection: 'column',
-      borderTop: '1px solid rgba(128,128,128,0.20)',
+      borderTop: '1px solid rgba(128,128,128,0.16)',
       alignSelf: 'stretch',
       // 不能钉死 360：窄窗口下药丸只有 ~359px，固定最小宽会让整行和按钮被裁掉。
       minWidth: 0,
@@ -439,25 +552,25 @@ window.__ModuleLoader__.load({
       flexDirection: 'column',
       gap: 0,
       flex: '0 0 auto',
-      minHeight: 22,
-      padding: '2px 10px 3px',
+      minHeight: 26,
+      padding: '4px 10px 5px',
       overflow: 'visible',
     }
 
-    var rowDividerStyle = { borderTop: '1px solid rgba(128,128,128,0.18)' }
+    var rowDividerStyle = { borderTop: '1px solid rgba(128,128,128,0.14)' }
 
     var rowFillStyle = {
       position: 'absolute',
       top: 0,
       bottom: 0,
       left: 0,
-      background: 'rgba(128,128,128,0.24)',
-      boxShadow: 'inset -2px 0 0 rgba(128,128,128,0.55)',
+      background: 'rgba(59,130,246,0.16)',
+      boxShadow: 'inset -2px 0 0 rgba(59,130,246,0.60)',
       transition: 'width 450ms linear',
       pointerEvents: 'none',
     }
 
-    var rowHeadStyle = { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '0 0 auto', minHeight: 18, lineHeight: '16px', overflow: 'hidden' }
+    var rowHeadStyle = { position: 'relative', display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '0 0 auto', minHeight: 20, lineHeight: '18px', overflow: 'hidden' }
 
     var confirmStyle = { display: 'flex', alignItems: 'center', gap: 4, flex: '0 0 auto' }
 
@@ -467,7 +580,7 @@ window.__ModuleLoader__.load({
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',
-      opacity: 0.84,
+      opacity: 0.90,
     }
 
     // 行内的进度摘要必须可收缩：flex '0 0 auto' 会把它和按钮一起顶出行外，窄窗口下按钮被裁掉。
@@ -475,16 +588,17 @@ window.__ModuleLoader__.load({
 
     var btnStyle = {
       flex: '0 0 auto',
-      border: '1px solid rgba(128,128,128,0.35)',
-      borderRadius: 6,
+      border: '1px solid rgba(128,128,128,0.30)',
+      borderRadius: 7,
       background: 'transparent',
       color: 'inherit',
-      opacity: 0.62,
+      opacity: 0.74,
       cursor: 'pointer',
       font: 'inherit',
       fontSize: 11,
-      lineHeight: '16px',
-      padding: '0 6px',
+      fontWeight: 500,
+      lineHeight: '18px',
+      padding: '1px 7px',
     }
 
     var rowPanelStyle = {
@@ -497,14 +611,15 @@ window.__ModuleLoader__.load({
       borderTop: '1px dashed rgba(128,128,128,0.28)',
     }
 
-    var panelBtnStyle = Object.assign({}, btnStyle, { opacity: 0.9, padding: '1px 8px' })
+    var panelBtnStyle = Object.assign({}, btnStyle, { opacity: 0.94, padding: '2px 9px' })
 
-    var panelMutedStyle = Object.assign({}, panelBtnStyle, { opacity: 0.32, cursor: 'default' })
+    var panelMutedStyle = Object.assign({}, panelBtnStyle, { opacity: 0.42, cursor: 'default' })
 
     var panelDangerStyle = Object.assign({}, panelBtnStyle, {
       opacity: 0.95,
       color: 'rgba(200,70,60,0.95)',
       borderColor: 'rgba(200,70,60,0.55)',
+      background: 'rgba(200,70,60,0.08)',
     })
 
     // 「换源」：提醒 AI 这条链接太慢，让 AI 去找替代链接（点一次就发，不做二次确认）
@@ -525,7 +640,7 @@ window.__ModuleLoader__.load({
     }, {
       opacity: 0.95,
       fontWeight: 600,
-      padding: '1px 6px',
+      padding: '1px 7px',
       borderColor: 'rgba(226,150,42,0.75)',
     })
 
@@ -551,6 +666,8 @@ window.__ModuleLoader__.load({
       var active = item.active === true
       var isSlow = active && item.speed > 0 && item.speed < SLOW_BPS
       var completed = isDone && task.status === 'completed'
+      // 失败任务同样可以请 AI 找替代源（换源请求会说明是失败而非「太慢」）；已完成的任务不需要。
+      var canReroute = task.status !== 'completed'
       var pct = failed ? Math.max(0, Math.min(100, task.progress || 0)) : (isDone ? 100 : Math.max(0, Math.min(100, task.progress || 0)))
       var meta = [pct.toFixed(1) + '%']
       // 已下载 / 总大小：数字形式，例如「1.3 GB / 3.1 GB」
@@ -576,7 +693,8 @@ window.__ModuleLoader__.load({
               'button',
               {
                 type: 'button',
-                style: Object.assign({}, btnStyle, { opacity: 0.95, borderColor: 'rgba(210,90,80,0.85)' }),
+                className: 'ghd-fd-danger',
+                style: Object.assign({}, btnStyle, { opacity: 0.95, borderColor: 'rgba(210,90,80,0.85)', background: 'rgba(210,90,80,0.10)' }),
                 title: '停止这个任务并删除它已下载的文件',
                 onClick: function (event) {
                   stop(event)
@@ -608,6 +726,7 @@ window.__ModuleLoader__.load({
             'button',
             {
               type: 'button',
+              className: 'ghd-fd-danger',
               style: btnStyle,
               title: '停止下载并删除已下载的文件',
               onClick: function (event) {
@@ -625,6 +744,8 @@ window.__ModuleLoader__.load({
           style: btnStyle,
           title: '更多：打开、复制链接、移除',
           'aria-label': '更多操作',
+          'aria-haspopup': 'menu',
+          'aria-expanded': props.menuOpen === true,
           onClick: function (event) {
             stop(event)
             if (typeof props.onMenu === 'function') props.onMenu(event, item)
@@ -633,7 +754,7 @@ window.__ModuleLoader__.load({
         '···'
       )
 
-      var openNode = completed
+      var openNode = completed && typeof task.name === 'string' && task.name !== ''
         ? h(
             'button',
             {
@@ -649,23 +770,27 @@ window.__ModuleLoader__.load({
           )
         : null
 
-      // 行内「换源」常显：不用先展开、也不等它被判成慢；慢速时按钮高亮提醒
-      var slowNode = h(
-        'button',
-        {
-          type: 'button',
-          style: isSlow ? btnSlowStyle : btnStyle,
-          title: isSlow
-            ? '这条链接偏慢？点一下让 AI 去找更快的替代链接'
-            : '换一个更快的源：让 AI 去找替代链接并交给 Ghost Downloader',
-          'aria-label': '提醒 AI 换源',
-          onClick: function (event) {
-            stop(event)
-            if (typeof props.onAskAi === 'function') props.onAskAi(item)
-          },
-        },
-        '换源'
-      )
+      // 行内「换源」对活动任务和失败任务常显：不用先展开、也不等它被判成慢；慢速/失败时高亮提醒。
+      var slowNode = canReroute
+        ? h(
+            'button',
+            {
+              type: 'button',
+              style: (isSlow || failed) ? btnSlowStyle : btnStyle,
+              title: failed
+                ? '这条下载失败了？点一下让 AI 去找可用的替代链接'
+                : isSlow
+                  ? '这条链接偏慢？点一下让 AI 去找更快的替代链接'
+                  : '换一个更快的源：让 AI 去找替代链接并交给 Ghost Downloader',
+              'aria-label': '提醒 AI 换源',
+              onClick: function (event) {
+                stop(event)
+                if (typeof props.onAskAi === 'function') props.onAskAi(item)
+              },
+            },
+            '换源'
+          )
+        : null
       var action = h(
         'span',
         { style: confirmStyle },
@@ -694,6 +819,7 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               style: canOpenFile ? panelBtnStyle : panelMutedStyle,
+              disabled: !canOpenFile,
               title: canOpenFile ? '打开已下载的文件' : (failed ? '这个任务失败了，文件不完整' : '文件还没下载完'),
               onClick: panelClick(function () {
                 if (typeof props.onOpen === 'function') props.onOpen(item, 'file')
@@ -706,6 +832,7 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               style: canOpenFolder ? panelBtnStyle : panelMutedStyle,
+              disabled: !canOpenFolder,
               title: canOpenFolder ? '在资源管理器里定位这个任务' : '这个任务还没有输出目录',
               onClick: panelClick(function () {
                 if (typeof props.onOpen === 'function') props.onOpen(item, isDone ? 'reveal' : 'folder')
@@ -718,6 +845,7 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               style: canCopyLink ? panelBtnStyle : panelMutedStyle,
+              disabled: !canCopyLink,
               title: canCopyLink ? '复制下载链接' : '没有记录到这个任务的链接',
               onClick: panelClick(function () {
                 if (typeof props.onCopy === 'function') props.onCopy(task.url, '链接已复制')
@@ -730,7 +858,8 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               style: canCopyName ? panelBtnStyle : panelMutedStyle,
-              title: '复制文件名',
+              disabled: !canCopyName,
+              title: canCopyName ? '复制文件名' : '没有记录到这个任务的文件名',
               onClick: panelClick(function () {
                 if (typeof props.onCopy === 'function') props.onCopy(task.name, '文件名已复制')
               }, canCopyName),
@@ -741,19 +870,23 @@ window.__ModuleLoader__.load({
             'button',
             {
               type: 'button',
-              style: active ? (isSlow ? panelSlowStyle : panelBtnStyle) : panelMutedStyle,
-              title: active ? '这条链接太慢？点一下让 AI 去找更快的替代链接' : '只有正在下载的任务可以换源',
+              style: canReroute ? ((failed || isSlow) ? panelSlowStyle : panelBtnStyle) : panelMutedStyle,
+              disabled: !canReroute,
+              title: canReroute
+                ? (failed ? '这条下载失败了？点一下让 AI 去找可用的替代链接' : '这条链接太慢？点一下让 AI 去找更快的替代链接')
+                : '已完成的任务不需要换源',
               'aria-label': '提醒 AI 换源',
               onClick: panelClick(function () {
                 if (typeof props.onAskAi === 'function') props.onAskAi(item)
-              }, active),
+              }, canReroute),
             },
-            isSlow ? '太慢 · 换源' : '换源'
+            failed ? '失败 · 换源' : (isSlow ? '太慢 · 换源' : '换源')
           ),
           h(
             'button',
             {
               type: 'button',
+              className: armed ? 'ghd-fd-danger' : undefined,
               style: armed ? panelDangerStyle : panelBtnStyle,
               title: isDone ? '从任务列表移除这条记录（不会删掉文件）' : '停止这个任务并删除它已下载的文件',
               onClick: function (event) {
@@ -771,6 +904,12 @@ window.__ModuleLoader__.load({
         )
       }
 
+      var fillNodeStyle = Object.assign({}, rowFillStyle, {
+        width: pct + '%',
+        background: failed ? 'rgba(200,70,60,0.20)' : completed ? 'rgba(52,168,83,0.14)' : 'rgba(59,130,246,0.16)',
+        boxShadow: failed ? 'inset -2px 0 0 rgba(200,70,60,0.55)' : completed ? 'inset -2px 0 0 rgba(52,168,83,0.50)' : 'inset -2px 0 0 rgba(59,130,246,0.60)',
+      })
+
       return h(
         'div',
         {
@@ -785,13 +924,16 @@ window.__ModuleLoader__.load({
           'div',
           { style: rowHeadStyle },
           h('div', {
-            style: failed
-              ? Object.assign({}, rowFillStyle, { width: pct + '%', background: 'rgba(200,70,60,0.20)', boxShadow: 'inset -2px 0 0 rgba(200,70,60,0.55)' })
-              : Object.assign({}, rowFillStyle, { width: pct + '%' }),
+            role: 'progressbar',
+            'aria-label': (task.name || task.taskId) + (failed ? ' 失败时的下载进度' : (completed ? ' 下载进度（已完成）' : ' 下载进度')),
+            'aria-valuemin': 0,
+            'aria-valuemax': 100,
+            'aria-valuenow': Math.round(pct),
+            style: fillNodeStyle,
           }),
           h(
             'span',
-            { style: isDone ? Object.assign({}, rowNameStyle, { opacity: 0.55 }) : rowNameStyle, title: task.outputFolder || task.name },
+            { style: isDone ? Object.assign({}, rowNameStyle, { opacity: 0.68 }) : rowNameStyle, title: task.outputFolder || task.name },
             task.name || task.taskId
           ),
           h('span', { style: rowMetaStyle }, meta.join(' · ')),
@@ -841,6 +983,23 @@ window.__ModuleLoader__.load({
       return { w: Math.round(outer.width), cx: outer.left + outer.width / 2, left: outer.left, top: outer.top }
     }
 
+    var pillCss = [
+      '.ghd-fd-pill button{font-family:inherit;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease,opacity 140ms ease,filter 140ms ease,transform 80ms ease}',
+      '.ghd-fd-pill button:not(:disabled):hover{filter:brightness(1.08);opacity:0.98 !important;background-color:rgba(128,128,128,0.12) !important}',
+      '.ghd-fd-pill button:not(:disabled):active{transform:scale(0.96)}',
+      '.ghd-fd-pill button:focus-visible{outline:2px solid rgba(59,130,246,0.85);outline-offset:1px}',
+      '.ghd-fd-pill button:disabled{pointer-events:none}',
+      '.ghd-fd-pill button.ghd-fd-danger{color:rgba(200,70,60,0.95) !important;border-color:rgba(200,70,60,0.50) !important}',
+      '.ghd-fd-pill button.ghd-fd-danger:not(:disabled):hover{background-color:rgba(200,70,60,0.12) !important}',
+      '.ghd-fd-head{cursor:pointer;transition:background-color 140ms ease}',
+      '.ghd-fd-head:hover{background-color:rgba(128,128,128,0.07)}',
+      '.ghd-fd-head:focus-visible{outline:2px solid rgba(59,130,246,0.85);outline-offset:-2px}',
+      '.ghd-fd-body{scrollbar-width:thin}',
+      '.ghd-fd-body::-webkit-scrollbar{width:6px}',
+      '.ghd-fd-body::-webkit-scrollbar-thumb{background:rgba(128,128,128,0.35);border-radius:3px}',
+      '@media (prefers-reduced-motion: reduce){.ghd-fd-pill *{transition:none !important}}',
+    ].join('\n')
+
     function DownloadBar(props) {
       props = props || {}
       // 槽位会传 { t, sessionId, useInput, inputActions }（见 dsh-prompt-enhance 的 EnhanceButton）
@@ -851,28 +1010,28 @@ window.__ModuleLoader__.load({
       var box = boxPair[0]
       var setBox = boxPair[1]
       var rootRef = React.useRef(null)
+      function measure() {
+        var el = rootRef.current
+        var target = findComposerBox()
+        if (!el || !target) return
+        var parent = el.parentElement
+        if (!parent) return
+        var pr = parent.getBoundingClientRect()
+        if (!pr.width) return
+        var dx = Math.round(target.cx - (pr.left + pr.width / 2))
+        var off = Math.round(target.left - pr.left)
+        var pw = Math.round(pr.width)
+        // 兜住两种情况：卡片比槽位还宽、或卡片左边超出槽位（侧栏展开/缩放时）——都不许溢出。
+        var w = Math.round(target.w)
+        if (w > pw) w = pw
+        if (off < 0) off = 0
+        if (off + w > pw) off = Math.max(0, pw - w)
+        setBox(function (prev) {
+          if (prev && Math.abs(prev.w - w) < 1 && prev.dx === dx && prev.off === off && prev.pw === pw) return prev
+          return { w: w, dx: dx, off: off, pw: pw }
+        })
+      }
       React.useEffect(function () {
-        function measure() {
-          var el = rootRef.current
-          var target = findComposerBox()
-          if (!el || !target) return
-          var parent = el.parentElement
-          if (!parent) return
-          var pr = parent.getBoundingClientRect()
-          if (!pr.width) return
-          var dx = Math.round(target.cx - (pr.left + pr.width / 2))
-          var off = Math.round(target.left - pr.left)
-          var pw = Math.round(pr.width)
-          // 兜住两种情况：卡片比槽位还宽、或卡片左边超出槽位（侧栏展开/缩放时）——都不许溢出。
-          var w = Math.round(target.w)
-          if (w > pw) w = pw
-          if (off < 0) off = 0
-          if (off + w > pw) off = Math.max(0, pw - w)
-          setBox(function (prev) {
-            if (prev && Math.abs(prev.w - w) < 1 && prev.dx === dx && prev.off === off && prev.pw === pw) return prev
-            return { w: w, dx: dx, off: off, pw: pw }
-          })
-        }
         measure()
         var timer = window.setInterval(measure, 1200)
         window.addEventListener('resize', measure)
@@ -888,6 +1047,34 @@ window.__ModuleLoader__.load({
         }
       }, [])
       var state = useGhdTasks()
+      // 错误提示保留完整 5 秒后自动隐藏：底层 state.error 继续保留用于重试/恢复判断，只把「警示」本身做成临时状态。
+      // 依赖原始错误字符串：同一次故障里每 8 秒重复轮询失败（字符串相同）不会反复弹出；恢复后再次出错会重新提示。
+      var stateErrorKey = state.error === null || state.error === undefined ? '' : String(state.error)
+      var errorNoticePair = React.useState('')
+      var errorNotice = errorNoticePair[0]
+      var setErrorNotice = errorNoticePair[1]
+      var errorNoticeTimer = React.useRef(null)
+      React.useEffect(function () {
+        if (errorNoticeTimer.current) {
+          window.clearTimeout(errorNoticeTimer.current)
+          errorNoticeTimer.current = null
+        }
+        if (stateErrorKey === '') {
+          setErrorNotice('')
+          return undefined
+        }
+        setErrorNotice(stateErrorKey)
+        errorNoticeTimer.current = window.setTimeout(function () {
+          errorNoticeTimer.current = null
+          setErrorNotice('')
+        }, ERROR_NOTICE_MS)
+        return function () {
+          if (errorNoticeTimer.current) {
+            window.clearTimeout(errorNoticeTimer.current)
+            errorNoticeTimer.current = null
+          }
+        }
+      }, [stateErrorKey])
       var pair = React.useState(function () {
         try {
           return window.localStorage.getItem(LS_KEY) === '1'
@@ -901,6 +1088,13 @@ window.__ModuleLoader__.load({
       var hintPair = React.useState('')
       var hint = hintPair[0]
       var setHint = hintPair[1]
+      var hintTimer = React.useRef(null)
+      React.useEffect(function () {
+        return function () {
+          if (hintTimer.current) window.clearTimeout(hintTimer.current)
+          hintTimer.current = null
+        }
+      }, [])
 
       var dropPair = React.useState({})
       var dropped = dropPair[0]
@@ -955,9 +1149,18 @@ window.__ModuleLoader__.load({
         toast('已清除 ' + ids.length + ' 条已结束记录，文件已保留')
       }
 
-      function toast(message) {
+      /** 统一管理底部提示：新消息会重置旧计时器，避免上一条的定时清空把新消息提前抹掉。 */
+      function showHint(message, ms) {
+        if (hintTimer.current) window.clearTimeout(hintTimer.current)
         setHint(String(message))
-        window.setTimeout(function () { setHint('') }, 4000)
+        hintTimer.current = window.setTimeout(function () {
+          hintTimer.current = null
+          setHint('')
+        }, ms)
+      }
+
+      function toast(message) {
+        showHint(message, 4000)
       }
 
       /**
@@ -968,11 +1171,14 @@ window.__ModuleLoader__.load({
         var task = item && item.task ? item.task : null
         if (task === null) return
         var label = task.name || task.taskId
+        var failed = task.status === 'failed'
         var payload = {
           name: label,
           url: typeof task.url === 'string' ? task.url : '',
           pct: Math.max(0, Math.min(100, task.progress || 0)).toFixed(1) + '%',
           speed: item.speed > 0 ? formatBytes(item.speed) + '/s' : '未知',
+          failed: failed,
+          error: failed && task.error ? String(task.error) : '',
         }
         var text = buildSlowRequest(payload)
         // 首选：输入框槽位直接给的 inputActions（官方写法，dsh-genui / dsh-prompt-enhance 同款）
@@ -1010,12 +1216,25 @@ window.__ModuleLoader__.load({
           reportFailure('当前会话没有接入 AI 通道，无法提醒')
           return
         }
-        var result = props.onAskAi(payload)
-        if (result && result.ok === true) {
-          setMenuId('')
-          toast('已提醒 AI：让它给「' + label + '」换个更快的链接')
-        } else {
-          reportFailure('提醒失败：' + ((result && result.error) || '未知错误'))
+        function finishFallback(result) {
+          if (result && result.ok === true) {
+            setMenuId('')
+            toast('已提醒 AI：让它给「' + label + '」换个更快的链接')
+          } else {
+            reportFailure('提醒失败：' + ((result && result.error) || '未知错误'))
+          }
+        }
+        try {
+          var result = props.onAskAi(payload)
+          if (result && typeof result.then === 'function') {
+            result.then(finishFallback, function (error) {
+              reportFailure('提醒失败：' + String((error && error.message) || error))
+            })
+          } else {
+            finishFallback(result)
+          }
+        } catch (error) {
+          reportFailure('提醒失败：' + String((error && error.message) || error))
         }
       }
 
@@ -1046,7 +1265,7 @@ window.__ModuleLoader__.load({
             })
           })
           .catch(function (error) {
-            reportFailure('打开失败：' + String(error))
+            reportFailure('打开失败：' + describeProgressError(error))
           })
       }
 
@@ -1098,9 +1317,10 @@ window.__ModuleLoader__.load({
           text = 'GD 拒绝继续：这个任务当前不能启动'
         } else if (text.indexOf('cannotRemove') >= 0 || text.indexOf('not found') >= 0) {
           text = 'GD 拒绝删除：任务可能已经结束或不存在'
+        } else {
+          text = describeProgressError(text)
         }
-        setHint(text)
-        window.setTimeout(function () { setHint('') }, 6000)
+        showHint(text, 6000)
       }
 
       var items = state.tasks.filter(function (item) {
@@ -1122,43 +1342,79 @@ window.__ModuleLoader__.load({
         return 0
       })
 
+      // 首次有任务时药丸才挂载（在此之前 rootRef 为 null）；挂载后立刻量一次槽位，不等 1.2 秒的定时器。
+      var hasItems = items.length > 0
+      React.useEffect(function () {
+        measure()
+      }, [hasItems])
+      // 直接在渲染时读一次输入卡片的真实宽度：不依赖 effect / state，卡片在页面里就一定能读到现在这一帧的值。
+      // 正常药丸和错误提示共用这份宽度：错误态也和输入框同宽、居中，不再横跨整个槽位。
+      var cardW = 0
+      try {
+        var cardEl = typeof document === 'undefined' ? null : document.querySelector('[data-composer-card]')
+        if (cardEl) cardW = Math.round(cardEl.getBoundingClientRect().width) || 0
+      } catch (cardErr) { cardW = 0 }
+      // 卡片可能比槽位父容器还宽（侧栏展开 / 缩放 / 窄窗口）：用 measure() 量到的槽位宽度收敛，避免药丸溢出被裁掉。
+      var slotW = box && typeof box.pw === 'number' && box.pw > 0 ? box.pw : 0
+      if (slotW > 0 && cardW > slotW) cardW = slotW
+      // 有任务记录时 host / ghd 的错误也要看得见：头部警示 + 展开区错误行（空态仍走下面的错误胶囊）。
+      // 只展示 errorNotice（5 秒后自动隐藏），而不是一直展示底层 state.error。
+      var stateErrorText = errorNotice === '' ? '' : friendlyProgressError(errorNotice)
+      var headHint = hint !== '' ? hint : stateErrorText
+      var pillWidthStyle = {
+        alignSelf: 'center',
+        width: cardW > 0 ? cardW : '100%',
+        maxWidth: cardW > 0 ? cardW : 'var(--dsh-composer-card-max-width, 860px)',
+        marginLeft: 'auto',
+        marginRight: 'auto',
+      }
+
       if (items.length === 0) {
-        if (state.loaded !== true || state.error === null || state.error === undefined) return null
-        var reason = String(state.error)
-        if (/ENOENT|ghd\.exe 不存在|spawn ghd/i.test(reason)) {
-          reason = '没找到 Ghost Downloader（ghd.exe）：请先安装并启动 GD，或在环境变量 GHD_BIN 指定路径'
-        }
+        if (state.loaded !== true || stateErrorText === '') return null
+        var reason = stateErrorText
         return h(
           'div',
-          { style: Object.assign({}, basePill, { borderRadius: 999 }), title: reason },
+          { style: Object.assign({}, basePill, pillWidthStyle, { borderRadius: 999, borderColor: 'rgba(210,90,80,0.42)', backgroundImage: 'linear-gradient(0deg, rgba(210,90,80,0.06), rgba(210,90,80,0.06))' }), title: reason, role: 'status', 'aria-live': 'polite' },
           h(
             'div',
-            { style: headStyle, onMouseDown: noFocus },
-            h('span', { style: Object.assign({}, metaStyle, { opacity: 0.7 }) }, '下载进度不可用 · ' + reason)
+            { style: Object.assign({}, headStyle, { cursor: 'default' }), onMouseDown: noFocus },
+            h('span', { style: warnStyle }, '!'),
+            h('span', { style: errTextStyle }, '下载进度不可用 · ' + reason)
           )
         )
       }
-      // 窄窗口只放得下一两段：按视口宽度收缩段数，其余折进「+N」，避免名字被压成「u…」。
-      // 药丸只占输入框宽度的 80%：按量到的实际宽度决定放几段，开着侧栏也不会算错。
+      // 窄窗口只放得下一两段：用药丸的实际宽度收缩段数，其余折进「+N」，避免名字被压成「u…」。
+      // 药丸现在和输入框同宽（不再是 80%），所以直接按量到的完整宽度算，开着侧栏也不会算错。
       var maxSegs = MAX_SEGS
-      var pillAvail = box && typeof box.w === 'number' ? Math.round(box.w * 0.8) : 0
+      var pillAvail = box && typeof box.w === 'number' ? Math.round(box.w) : 0
       try {
-        if (pillAvail <= 0) pillAvail = Math.round((window.innerWidth || 0) * 0.8)
+        if (pillAvail <= 0) pillAvail = Math.round(window.innerWidth || 0)
         if (pillAvail > 0 && pillAvail < 430) maxSegs = 1
         else if (pillAvail > 0 && pillAvail < 640) maxSegs = 2
       } catch (error) {
         maxSegs = MAX_SEGS
       }
+      var compact = pillAvail > 0 && pillAvail < 520
       var headItems = items.slice(0, maxSegs)
       var hiddenCount = items.length - headItems.length
       var hiddenSummary = hiddenCount > 0 ? summarize(items.slice(maxSegs)) : null
       var liveItems = items.filter(function (item) { return item.active === true })
       var liveCount = liveItems.length
       var doneCount = items.length - liveCount
+      var completedCount = items.filter(function (item) { return item.task.status === 'completed' }).length
+      var failedCount = doneCount - completedCount
+      // 已结束任务会一直保留到用户清理：头部垃圾桶按钮显示「清理 N」（展开区底部还有清理提醒）。
+      var cleanupReminder = ''
+      if (doneCount > 0) {
+        cleanupReminder = failedCount > 0
+          ? '界面保留了 ' + doneCount + ' 条已结束任务（已完成 ' + completedCount + '、失败 ' + failedCount + '）· 点右上角垃圾桶可清理记录（不删除文件）'
+          : '界面保留了 ' + completedCount + ' 条已完成任务 · 点右上角垃圾桶可清理记录（不删除文件）'
+      }
       // 环形进度只看还在下载的：已结束记录会一直留着，混进去会让环永远停在接近 100%。
       var s = summarize(liveCount > 0 ? liveItems : items)
       var pct = liveCount > 0 ? s.pct : 100
       var finished = summarize(items)
+      var ringColor = liveCount > 0 ? 'rgb(59,130,246)' : (finished.failed ? 'rgb(210,90,80)' : 'rgb(52,168,83)')
       var total = []
       if (liveCount > 1) total.push(liveCount + ' 个下载')
       if (liveCount === 0 && !finished.failed) total.push('已完成')
@@ -1171,23 +1427,32 @@ window.__ModuleLoader__.load({
 
       var segNodes = []
       headItems.forEach(function (item, index) {
-        var segDone = item.active !== true
+        var status = item.task.status
+        // 只有真正完成的任务才是 ✓ / 100%；失败任务必须显示它停下的真实进度和「失败」，不能伪装成已完成。
+        var segDone = status === 'completed'
+        var segFailed = status === 'failed'
         var one = segDone ? 100 : Math.max(0, Math.min(100, item.task.progress || 0))
+        var segLabel = segDone ? '✓' : segFailed ? '失败' : Math.round(one) + '%'
+        var segTitle = item.task.name || item.task.taskId
+        if (segDone) segTitle += ' · 已完成'
+        else if (segFailed) segTitle += ' · 失败 · ' + Math.round(one) + '%'
+        else segTitle += ' · ' + Math.round(one) + '%'
+        if (item.task.fileSize > 0) segTitle += ' · ' + formatBytes(item.bytes) + ' / ' + formatBytes(item.task.fileSize)
         segNodes.push(
           h(
             'div',
             {
               key: item.task.taskId,
               style: index > 0 ? Object.assign({}, segStyle, segDividerStyle) : segStyle,
-              title:
-                (item.task.name || item.task.taskId) +
-                ' · ' +
-                (segDone ? '已完成' : Math.round(one) + '%') +
-                (item.task.fileSize > 0 ? ' · ' + formatBytes(item.bytes) + ' / ' + formatBytes(item.task.fileSize) : ''),
+              title: segTitle,
             },
-            h('div', { style: Object.assign({}, segFillStyle, { width: one + '%' }) }),
+            h('div', { style: Object.assign({}, segFillStyle, {
+              width: one + '%',
+              background: segFailed ? 'rgba(200,70,60,0.18)' : segDone ? 'rgba(52,168,83,0.14)' : 'rgba(59,130,246,0.16)',
+              boxShadow: segFailed ? 'inset -1px 0 0 rgba(200,70,60,0.55)' : segDone ? 'inset -1px 0 0 rgba(52,168,83,0.45)' : 'inset -1px 0 0 rgba(59,130,246,0.55)',
+            }) }),
             h('span', { style: segNameStyle }, item.task.name || item.task.taskId),
-            h('span', { style: segPctStyle }, segDone ? '✓' : Math.round(one) + '%')
+            h('span', { style: segFailed ? Object.assign({}, segPctStyle, { opacity: 1, color: 'rgb(210,90,80)' }) : (segDone ? Object.assign({}, segPctStyle, { color: 'rgb(52,168,83)' }) : segPctStyle) }, segLabel)
           )
         )
       })
@@ -1221,17 +1486,20 @@ window.__ModuleLoader__.load({
       var clearBtnStyle = {
         flexShrink: 0,
         marginLeft: 2,
-        padding: '2px 3px',
+        padding: '2px 5px',
         border: 'none',
         borderRadius: 6,
         background: 'transparent',
         color: 'inherit',
-        lineHeight: 0,
+        lineHeight: 1,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        gap: 3,
         cursor: 'pointer',
-        opacity: 0.6,
+        opacity: 0.68,
+        fontSize: 11,
+        whiteSpace: 'nowrap',
       }
 
       function TrashIcon() {
@@ -1256,60 +1524,79 @@ window.__ModuleLoader__.load({
         )
       }
 
-      // 直接在渲染时读一次输入卡片的真实宽度：不依赖 effect / state，卡片在页面里就一定能读到现在这一帧的值。
-      var cardW = 0
-      try {
-        var cardEl = typeof document === 'undefined' ? null : document.querySelector('[data-composer-card]')
-        if (cardEl) cardW = Math.round(cardEl.getBoundingClientRect().width) || 0
-      } catch (cardErr) { cardW = 0 }
-
       return h(
         'div',
         {
           ref: rootRef,
+          className: 'ghd-fd-pill',
           style: Object.assign({}, basePill, {
             borderRadius: expanded ? 12 : 999,
             position: 'relative',
-          }, {
-            alignSelf: 'center',
-            width: cardW > 0 ? cardW : '100%',
-            maxWidth: cardW > 0 ? cardW : 'var(--dsh-composer-card-max-width, 860px)',
-            marginLeft: 'auto',
-            marginRight: 'auto',
-          }),
+            boxShadow: expanded ? '0 8px 24px rgba(0,0,0,0.14), 0 1px 3px rgba(0,0,0,0.08)' : '0 2px 10px rgba(0,0,0,0.10)',
+          }, pillWidthStyle),
           onMouseDown: noFocus,
         },
+        h('style', null, pillCss),
         h(
           'div',
-          { style: headStyle, onClick: toggle, onMouseDown: noFocus, 'aria-expanded': expanded ? 'true' : 'false', title: expanded ? '点击收起' : '点击展开全部任务' },
-          h(Ring, { pct: pct }),
+          {
+            className: 'ghd-fd-head',
+            style: headStyle,
+            onClick: toggle,
+            onMouseDown: noFocus,
+            onKeyDown: function (event) {
+              if (event.target !== event.currentTarget) return
+              if (event.key === 'Enter' || event.key === ' ') {
+                if (event.preventDefault) event.preventDefault()
+                toggle()
+              }
+            },
+            role: 'button',
+            tabIndex: 0,
+            'aria-expanded': expanded ? 'true' : 'false',
+            'aria-label': '下载任务：' + s.label + (liveCount > 0 ? '，进度 ' + Math.round(pct) + '%' : '') + (expanded ? '，点击收起' : '，点击展开'),
+            title: (expanded ? '点击收起' : '点击展开全部任务') + (stateErrorText === '' ? '' : ' · ' + stateErrorText),
+          },
+          h(Ring, { pct: pct, color: ringColor }),
           h('span', { style: segsStyle, title: s.label }, segNodes),
           h('span', { style: Object.assign({}, metaStyle, { flex: '0 1 auto', minWidth: 0, marginLeft: 'auto', paddingLeft: 8, textAlign: 'right' }), title: totalLabel }, totalLabel),
 
-          hint === '' ? null : h('span', { style: warnStyle, title: hint }, '!'),
+          headHint === '' ? null : h('span', { style: warnStyle, title: headHint, 'aria-label': headHint, role: 'status' }, '!'),
           doneCount > 0
             ? h(
                 'button',
                 {
                   type: 'button',
                   style: clearBtnStyle,
-                  title: '一次性清除全部已结束任务的记录（不删除文件）',
-                  'aria-label': '清除已结束任务记录',
+                  title: '清理界面：移除 ' + doneCount + ' 条已结束任务记录（不删除文件）',
+                  'aria-label': '清理界面：清除已结束任务记录',
                   onClick: function (event) {
                     if (event && event.stopPropagation) event.stopPropagation()
                     if (event && event.preventDefault) event.preventDefault()
                     clearCompleted()
                   },
                 },
-                h(TrashIcon)
+                h(TrashIcon),
+                h('span', null, compact ? String(doneCount) : '清理 ' + doneCount)
               )
             : null,
           h('span', { style: Object.assign({}, chevStyle, { transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)' }) }, h(Chevron))
         ),
+        !expanded && headHint !== ''
+          ? h('div', {
+              style: Object.assign({}, hintStyle, {
+                opacity: stateErrorText !== '' && hint === '' ? 0.92 : 0.78,
+                color: stateErrorText !== '' && hint === '' ? 'rgb(210,90,80)' : 'inherit',
+              }),
+              role: 'status',
+              title: headHint,
+            }, headHint)
+          : null,
         expanded
           ? h(
               'div',
               {
+                className: 'ghd-fd-body',
                 style: items.length > 4
                   ? Object.assign({}, bodyStyle, { maxHeight: '34vh', overflowY: 'auto' })
                   : bodyStyle,
@@ -1330,7 +1617,13 @@ window.__ModuleLoader__.load({
                   menuOpen: menuId === item.task.taskId,
                 })
               }),
-              hint === '' ? null : h('div', { style: hintStyle }, hint)
+              hint !== ''
+                ? h('div', { style: hintStyle }, hint)
+                : stateErrorText !== ''
+                  ? h('div', { style: Object.assign({}, hintStyle, { opacity: 0.9, color: 'rgb(210,90,80)' }), role: 'status', title: stateErrorText }, stateErrorText)
+                  : cleanupReminder !== ''
+                    ? h('div', { style: Object.assign({}, hintStyle, { opacity: 0.62 }), role: 'note', title: cleanupReminder }, cleanupReminder)
+                    : null
             )
           : null
       )
@@ -1339,11 +1632,16 @@ window.__ModuleLoader__.load({
     /** 换源请求的正文：任务信息写全，AI 拿到就能直接去找替代链接。 */
     function buildSlowRequest(payload) {
       var lines = []
-      lines.push('【换源请求】下面这条下载太慢了，请帮我找一个更快的可用链接，并直接交给 Ghost Downloader 下载。')
+      if (payload.failed === true) {
+        lines.push('【换源请求】下面这条下载任务失败了，请帮我找一条可用、更快的替代链接，并直接交给 Ghost Downloader 重新下载。')
+      } else {
+        lines.push('【换源请求】下面这条下载太慢了，请帮我找一个更快的可用链接，并直接交给 Ghost Downloader 下载。')
+      }
       lines.push('')
       lines.push('- 文件名：' + (payload.name || '(未知)'))
       lines.push('- 当前链接：' + (payload.url || '(没有记录到链接)'))
       lines.push('- 当前进度：' + (payload.pct || '未知') + ' · 速度 ' + (payload.speed || '未知'))
+      if (payload.failed === true && payload.error) lines.push('- 失败原因：' + payload.error)
       lines.push('')
       lines.push('换到能直连的替代链接后直接下载，并告诉我换成了哪一条；如果找不到可用的替代链接，也请明确告诉我「没找到」和原因，不要静默跳过。')
       return lines.join('\n')
@@ -1392,9 +1690,22 @@ window.__ModuleLoader__.load({
         var text = buildSlowRequest(payload || {})
         var draft = snapshot !== null && typeof snapshot.draft === 'string' ? snapshot.draft : ''
         var next = draft.trim() === '' ? text : draft.replace(/\s+$/, '') + '\n\n' + text
+        if (typeof input.submit !== 'function') {
+          return { ok: false, error: '这个版本的输入框不支持自动发送，请手动回车' }
+        }
         input.setDraft(next)
-        input.submit()
-        return { ok: true }
+        var sent
+        try {
+          sent = input.submit()
+        } catch (error) {
+          return { ok: false, error: '发送失败：' + String((error && error.message) || error) }
+        }
+        return Promise.resolve(sent).then(function (ok) {
+          if (ok === false) return { ok: false, error: 'AI 没收到消息（发送被拒绝），请再点一次' }
+          return { ok: true }
+        }, function (error) {
+          return { ok: false, error: '发送失败：' + String((error && error.message) || error) }
+        })
       } catch (error) {
         return { ok: false, error: String((error && error.message) || error) }
       }

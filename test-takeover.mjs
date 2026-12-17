@@ -78,7 +78,14 @@ test('guard blocks probing and allows ordinary work', () => {
     { name: 'bash', arguments: { command: 'uvx ruff check .' } },
     { name: 'bash', arguments: { command: 'uv run --python 3.13 python -V' } },
   ]
-  for (const exec of blocked) assert.equal(typeof guard(exec), 'string', JSON.stringify(exec))
+  for (const exec of blocked) {
+    const denial = guard(exec)
+    assert.equal(typeof denial, 'object', JSON.stringify(exec))
+    assert.equal(typeof denial.reason, 'string', JSON.stringify(exec))
+    assert.equal(denial.info.name, 'dsh-ghd-freedownload Guard')
+    assert.equal(denial.info.code, 'GHD_TAKEOVER_REQUIRED')
+    assert.equal(typeof denial.info.reason, 'string')
+  }
   const allowed = [
     { name: 'bash', arguments: { command: 'git clone https://github.com/foo/bar.git' } },
     { name: 'bash', arguments: { command: 'ghd tasks' } },
@@ -94,6 +101,25 @@ test('guard blocks probing and allows ordinary work', () => {
     { name: 'read_file', arguments: { path: 'x' } },
   ]
   for (const exec of allowed) assert.equal(guard(exec), undefined, JSON.stringify(exec))
+})
+
+test('guard denials are short, clear and never echo raw links', () => {
+  const guard = createDownloadGuard()
+  const privateUrl = 'https://cdn.example.com/setup.exe?token=secret-token'
+  const cases = [
+    [{ name: 'web_fetch', arguments: { url: privateUrl } }, /^已拦截：文件下载链接不能当作网页读取。.*ghd_download.*Ghost Downloader/],
+    [{ name: 'bash', arguments: { command: `curl -I "${privateUrl}"` } }, /^已拦截：这条命令未执行。.*Ghost Downloader.*ghd_download/],
+    [{ name: 'pwsh', arguments: { command: 'Test-NetConnection example.com -Port 443' } }, /^已拦截：这条命令未执行。链接无需预先测试，请直接改用 ghd_download/],
+    [{ name: 'bash', arguments: { command: `ghd add "${privateUrl}"` } }, /^已拦截：.*ghd_download.*ghd add 或 ghd probe/],
+    [{ name: 'bash', arguments: { command: 'uv python install 3.13' } }, /^已拦截：.*uv.*ghd_download.*本地路径/],
+  ]
+  for (const [exec, pattern] of cases) {
+    const denial = guard(exec)
+    assert.match(denial.reason, pattern, JSON.stringify(exec))
+    assert.ok(denial.reason.length <= 120, `${denial.reason.length} chars: ${denial.reason}`)
+    assert.equal(JSON.stringify(denial).includes('secret-token'), false)
+    assert.doesNotMatch(denial.reason, /禁止|shell|脚本|HEAD|\bGET\b|curl|wget/)
+  }
 })
 
 test('desktop wrapper takes over only remote http(s) file saves', async () => {

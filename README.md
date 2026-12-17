@@ -9,6 +9,7 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 ## 更新日志 / Changelog
 
+- **1.6.7**（12-18）修复下载接管拦截时的提示让用户困惑：此前会话里会显示一整段面向模型的规则（含 shell/脚本、curl/HEAD/GET 等术语）并拼接完整链接，看起来像「下载被禁止/出错」。现在每条提示只保留一句：「已拦截」+ 是否执行/能否读取 + 下一步改用 `ghd_download` 提交原始链接；uv 自动下载运行时使用单独文案，不再出现没有 URL 却要求「把 URL 原样提交」的提示；不再回显可能带签名/令牌的原始链接，并以结构化拒绝（`GHD_TAKEOVER_REQUIRED`）交给宿主记录。
 - **1.6.6**（12-15）修复总大小未知的任务（`ghd tasks` 返回 `progress: 0, fileSize: 0`，例如 GitHub archive）只显示 0%、没有速度、没有已下载字节的问题。host 在有活动任务时额外读取 Ghost Downloader 浏览器扩展的本地 WebSocket `task_snapshot`（`127.0.0.1:14370`，端口和配对 token 来自 `UserConfig.json`；不可用时安静退回），把 `receivedBytes` / `speed` 合并进任务；client 显示已下载字节与速度，未知总大小时显示「下载中」。已知总大小的任务沿用原百分比算法。
 - **1.6.5**（12-15）修复强制下载接管漏拦：`uv python install`、`uv venv --python 3.13`、`uv tool install` / `uvx` 等会自行下载 Python 运行时或工具链，此前却不被 `tools.guard` 拦截，绕过了 Ghost Downloader。现在会被拦并提示把下载链接交给 `ghd_download`；系统提示 / README 说明「包管理器安装普通依赖」的豁免不包含运行时/工具链下载，`uv pip install` 普通依赖和指向本地解释器的 `uv venv --python <本地路径>` 仍放行。
 - **1.6.4**（12-15）修复：旧 profile 若还留着 1.6 时代前的重复 `insert`（`id: ghd-freedownload`，`name: dsh-ghd-freedownload`，`config: {}`），会让 `bundle-in-use` 拦住卸载/更新。现在插件加载时会自动清理这一条空配置的 legacy insert（先备份 `cordis.patch.yml.bak-ghdfreedownload-*`）；若上次卸载失败已把本包从 `dsh.profile.bundles` 中移除，会一并补回并备份 `package.json`。不再需要用户手改 `cordis.patch.yml`。
@@ -28,6 +29,8 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 *1.5.11 — no more raw "signal is aborted without reason": the client waits 25s before aborting, the host single-flights task reads, and the error pill now matches the composer width and is centered. 1.5.10 — README changelog synced through 1.5.9/1.5.8. 1.5.9 — no more false "Failed to fetch" right after an upgrade or page reload; engines.dsh now covers DSH 0.3.0-rc.2. 1.5.8 — npm package now ships cordis.patch.yml and screenshot assets. 1.5.7 — removing a task already dropped by Ghost Downloader no longer errors. 1.5.6 — marketplace listing.*
 </details>
+
+**1.6.7** — fixes the confusing download-takeover denial shown in chat: it used to print a long model-directed rule list (shell/script, curl/HEAD/GET jargon) plus the full URL, reading like "downloads are forbidden / something failed". Each denial is now one sentence: what was blocked (and that nothing ran / the link was not read as a page) plus the next step — submit the original link through `ghd_download`. uv runtime/toolchain commands get a dedicated message that does not ask for a URL they don't contain; raw signed links are no longer echoed, and the denial is returned as a structured `GHD_TAKEOVER_REQUIRED` guard result.
 
 **1.6.6** — fixes unknown-size downloads (`ghd tasks` returns `progress: 0, fileSize: 0`, e.g. GitHub archives) showing a frozen 0% with no speed or downloaded bytes. For active tasks the host also reads Ghost Downloader's local browser-extension WebSocket `task_snapshot` (`127.0.0.1:14370`; port and pair token from `UserConfig.json`; silently falls back when unavailable) and merges its `receivedBytes` / `speed` into the task. The client shows downloaded bytes and speed, and shows "downloading" instead of a fake percentage while the total is unknown. Known-size tasks keep the existing percentage logic.
 
@@ -66,7 +69,7 @@ A Ghost Downloader progress pill above the DSH composer: name, percent, speed an
 
 - **AI 下载统一入口**：插件注册工具 `ghd_download({ urls: [...], folder?, name?, headers?, conflict? })`，支持一次多个 HTTP(S)/magnet/ed2k 链接；立即调用 `ghd add` 并返回任务 ID，不探测、不测速。
 - **系统提示强约束**：告诉智能体任何下载任务只要找到下载链接就必须立刻调用 `ghd_download`；禁止先用 curl / wget / Invoke-WebRequest / iwr / irm / Python requests / Node fetch / 测速 / HEAD/GET 判断链接，也禁止 `ghd probe` 和直接 shell `ghd add`。
-- **工具守卫**：`tools.guard` 在 bash / pwsh / run_code 等执行前拦截典型的下载、探测、测速命令；`web_fetch` 访问直链（带文件扩展名或 GitHub release 等下载特征）会被拒绝并提示改用 `ghd_download`。普通网页读取、包管理器安装普通依赖、git clone 不拦截；但 `uv python install`、`uv venv --python 3.13`、`uv tool install` / `uvx` 等会自动下载 Python 运行时/工具链的命令会被拦截（要求改用 `ghd_download`，用本地 Python 路径时才放行）。
+- **工具守卫**：`tools.guard` 在 bash / pwsh / run_code 等执行前拦截典型的下载、探测、测速命令；`web_fetch` 访问直链（带文件扩展名或 GitHub release 等下载特征）会被拒绝并提示改用 `ghd_download`。普通网页读取、包管理器安装普通依赖、git clone 不拦截；但 `uv python install`、`uv venv --python 3.13`、`uv tool install` / `uvx` 等会自动下载 Python 运行时/工具链的命令会被拦截（要求改用 `ghd_download`，用本地 Python 路径时才放行）。拒绝提示是一句面向用户的「已拦截」说明（不回显原始链接），并带结构化错误标识 `GHD_TAKEOVER_REQUIRED`。
 - **DSH Desktop 接管**：在 Electron 宿主中包装 `dsh-desktop:file-save`，DSH 内置浏览器/文件卡片要直接保存外部 http(s) 链接时强制改走 Ghost Downloader；`blob:`、data、localhost 等仍由原逻辑处理。保存完成返回实际路径，失败/取消正确回传。
 - **用后清理**：下载文件如果只是中间产物（安装包、解压包、临时模型、测试样本等），智能体在完成使用、应用、安装、解压或验证后，只要用户没有明确要求保留、也不是最终交付物或运行依赖，必须直接删除下载的原始文件以及为使用它创建的临时解压目录/中间文件（如 `Remove-Item` / `rm`），并告知用户已清理。用户要求保留的成果、已安装到程序目录的文件、正在运行的程序依赖不要删除。界面「清理」只清记录，不删除磁盘文件。
 - **边界**：只拦截能识别的命令/直链；加密、编码或自定义脚本内构造的请求不一定能静态识别；非 Electron 环境自动跳过 Desktop 包装。

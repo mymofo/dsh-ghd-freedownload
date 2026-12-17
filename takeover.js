@@ -89,6 +89,27 @@ export function analyzeCommand(command, options = {}) {
   return { blocked: false, url }
 }
 
+const GUARD_ERROR_NAME = 'dsh-ghd-freedownload Guard'
+const GUARD_ERROR_CODE = 'GHD_TAKEOVER_REQUIRED'
+const GUARD_ERROR_REASON = '这条调用被下载接管规则拦截，未执行。下载和链接探测统一使用 ghd_download 工具，由 Ghost Downloader 处理。'
+
+// 这些文案会原样显示在会话的工具失败卡片里：一句话说清「已拦截、未执行」和下一步，
+// 不罗列内部检测规则，也不回显原始链接（链接可能带签名或令牌）。
+const GUARD_MESSAGES = {
+  directLink: '已拦截：文件下载链接不能当作网页读取。请改用 ghd_download 工具提交原始链接，由 Ghost Downloader 下载。',
+  ghdCli: '已拦截：这条命令未执行。请改用 ghd_download 工具提交下载链接，不要直接运行 ghd add 或 ghd probe。',
+  uv: '已拦截：这条命令未执行。不要用 uv 自行联网下载运行时或工具链，请先用 ghd_download 工具下载所需文件，解压后再使用本地路径。',
+  probe: '已拦截：这条命令未执行。链接无需预先测试，请直接改用 ghd_download 工具提交原始链接，由 Ghost Downloader 下载。',
+  download: '已拦截：这条命令未执行。下载和链接探测统一由 Ghost Downloader 处理，请改用 ghd_download 工具提交原始链接，无需先测试或测速。',
+}
+
+function denyDownload(reason) {
+  return {
+    reason,
+    info: { name: GUARD_ERROR_NAME, code: GUARD_ERROR_CODE, reason: GUARD_ERROR_REASON },
+  }
+}
+
 /** Build the monotonic tools.guard callback. */
 export function createDownloadGuard() {
   return function ghdDownloadGuard(exec) {
@@ -97,7 +118,7 @@ export function createDownloadGuard() {
     if (name === 'web_fetch') {
       const url = typeof args.url === 'string' ? args.url : ''
       if (isDirectDownloadUrl(url)) {
-        return `这是直链下载地址，禁止用 web_fetch 探测/读取。请立即调用 ${TOOL_NAME}({ urls: [${JSON.stringify(url)}] })，不要先检查链接是否可用。`
+        return denyDownload(GUARD_MESSAGES.directLink)
       }
       return undefined
     }
@@ -107,11 +128,10 @@ export function createDownloadGuard() {
     if (typeof command !== 'string') return undefined
     const result = analyzeCommand(command, { isProgram: name === 'run_code' })
     if (!result.blocked) return undefined
-    const suffix = result.url ? ` URL: ${result.url}` : ''
-    if (result.kind === 'ghd-cli') {
-      return `禁止通过 shell 直接调用 ghd add/probe 绕过插件。请立即调用 ${TOOL_NAME} 工具把 URL 交给 Ghost Downloader；不要探测或测速。`
-    }
-    return `禁止在 shell/脚本中测试、探测、测速或下载链接（检测到${result.kind}）。请立即调用 ${TOOL_NAME} 工具，把 URL 原样直接交给 Ghost Downloader，禁止先 curl/HEAD/GET/测速或调用 ghd probe。${suffix}`
+    if (result.kind === 'ghd-cli') return denyDownload(GUARD_MESSAGES.ghdCli)
+    if (result.kind === 'uv 自动下载运行时/工具链') return denyDownload(GUARD_MESSAGES.uv)
+    if (result.kind === '链接探测命令') return denyDownload(GUARD_MESSAGES.probe)
+    return denyDownload(GUARD_MESSAGES.download)
   }
 }
 

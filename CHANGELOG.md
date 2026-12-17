@@ -2,6 +2,12 @@
 
 > 约定：每个版本都必须列出全部改动；发版时把改动并入新版本号，文档 / 图标 / 截图这类修复也照记。
 
+## 1.6.7 — 2026-12-18
+- 修复：工具守卫（`tools.guard`）拦截下载/链接探测时，会话里会显示一长串面向模型的安全指令（「禁止在 shell/脚本中测试、探测、测速或下载链接（检测到下载命令）……」），末尾还拼接完整 URL，用户看到只像是「下载被禁止/出错了」，不明白该怎么做。现在每条拒绝只保留一句面向用户的中文说明：以「已拦截」开头，说明这条命令未执行或该链接不能当作网页读取，再给出下一步——改用 `ghd_download` 工具提交原始链接，由 Ghost Downloader 下载。不再向用户罗列 curl/HEAD/GET、shell/脚本等内部检测规则。
+- 修复：uv 自动下载运行时/工具链的拦截使用单独文案（提醒先用 `ghd_download` 下载所需文件、再用本地路径），不再对命令里没有 URL 的情况提示「把 URL 原样交给 Ghost Downloader」。
+- 修复：拒绝原因不再回显原始链接（可能带签名/令牌，长链接也会刷屏）；按 DSH 的 `tools.guard` 契约返回结构化拒绝 `{ reason, info: { name: 'dsh-ghd-freedownload Guard', code: 'GHD_TAKEOVER_REQUIRED', reason } }`，`reason` 仍是显示用短句。
+- 测试：takeover 新增「提示简短、面向用户、不回显链接」用例并改为断言结构化拒绝，回归 7/7 通过；host 注册测试 1/1 通过。
+
 ## 1.6.6 — 2026-12-15
 - 修复：总大小未知的任务（`ghd tasks` 返回 `progress: 0, fileSize: 0`，例如 GitHub archive 下载）药丸只显示 0%、没有速度、没有已下载字节。host 在有活动任务时会额外读取 Ghost Downloader 浏览器扩展的本地 WebSocket `task_snapshot`（`127.0.0.1:14370`，端口和配对 token 读 `UserConfig.json`；读不到时安静退回 `ghd tasks`），把 `receivedBytes` / `speed` 合并进任务；client 改用这两个字段显示已下载字节和速度，总大小未知时显示「下载中」而不是假百分数。已知总大小的任务沿用原百分比算法。
 - 测试：新增 `test-live-progress.mjs` 对真实 GHD 活动任务验证 unknown-size 任务带上了 `receivedBytes` / `speed`；legacy migration 6 项、host registration 1 项、takeover 6 项复跑通过。

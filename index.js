@@ -8,8 +8,9 @@
  * 读取任务，并代界面执行 pause / start / remove；自己不下载任何东西，数据全部来自 ghd 的 stdout JSON。
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { TAKEOVER_PROMPT, PROMPT_SECTION, createGhdDownloadTool, createDownloadGuard, installDesktopTakeover } from './takeover.js'
@@ -20,6 +21,16 @@ const OPEN_SCRIPT = fileURLToPath(new URL('./open.ps1', import.meta.url))
 
 export const name = 'ghd-freedownload'
 export const inject = ['webServer', 'tools', 'systemPrompt']
+
+/**
+ * 跨插件下载代理的约定：插件把实现挂到 globalThis[Symbol.for(...)] 上，别的插件
+ *（例如 DrawAI）通过它把文件交给 GHD 下载并等待落盘；不再各自直连或调 curl。
+ */
+export const DOWNLOAD_BROKER_SYMBOL = Symbol.for('dsh.ghd-download-broker.v1')
+export const DOWNLOAD_BROKER_VERSION = 1
+const BROKER_DEFAULT_TIMEOUT_MS = 30 * 60 * 1000
+const BROKER_MAX_TIMEOUT_MS = 4 * 60 * 60 * 1000
+const BROKER_DEFAULT_POLL_MS = 500
 
 /** ghd.exe 的候选路径（GD 原地升级或换盘重装时按顺序兜底）。 */
 const CANDIDATES = [
@@ -213,6 +224,209 @@ export async function downloadViaGhdAndWait(request) {
   if (task.status !== 'completed') return { ok: false, error: task.error || ('任务未完成：' + task.status), taskId }
   if (!task.outputFolder || !task.name) return { ok: false, error: '任务已完成但缺少输出路径', taskId }
   return { ok: true, taskId, name: task.name, outputFolder: task.outputFolder, path: task.outputFolder.replace(/[\\/]+$/, '') + '\\' + task.name }
+}
+
+function brokerError(message, code, extra = {}) {
+  const error = new Error(message)
+  error.name = 'GhdBrokerError'
+  error.code = code
+  Object.assign(error, extra)
+  return error
+}
+
+function brokerAbortError(reason) {
+  const cause = reason instanceof Error ? reason : new Error(reason ? String(reason) : '下载已取消')
+  const error = new Error(cause.message || '下载已取消')
+  error.name = 'AbortError'
+  error.code = 'ABORT_ERR'
+  error.cause = cause
+  return error
+}
+
+function brokerDelay(ms) {
+  return new Promise((done) => { setTimeout(done, ms) })
+}
+
+function emitBrokerProgress(onProgress, event) {
+  if (typeof onProgress !== 'function') return
+  try { onProgress(Object.freeze(event)) } catch (error) { /* 进度回调失败不影响下载 */ }
+}
+
+/** 调用方的 signal 触发后：先暂停；任务还没完成就移除并清掉残包，已完成的不删文件。 */
+async function discardOwnedTask(taskId) {
+  await runGhd(['pause', taskId])
+  let snapshot = null
+  try { snapshot = await readTasks(true) } catch (error) { /* 读不到状态时不贸然删文件 */ }
+  const task = snapshot && Array.isArray(snapshot.tasks) ? snapshot.tasks.find((row) => row.taskId === taskId) : null
+  if (task === null || task === undefined) return
+  if (task.status === 'completed') return
+  await runGhd(['remove', '--delete-files', taskId])
+}
+
+/**
+ * 给其他插件用的下载代理：把一个 URL 交给 Ghost Downloader，下载到明确的文件路径，
+ * 等它完成并核对文件确实存在。全程只通过 ghd CLI 排队/等待/取消，不自己探测链接。
+ *
+ * request: {
+ *   url: string,
+ *   to: string,                  // 完整目标文件路径（绝对路径）；目录与文件名会传给 ghd add
+ *   headers?: string[],
+ *   signal?: AbortSignal,
+ *   timeoutMs?: number,          // 默认 30 分钟，最多 4 小时
+ *   pollMs?: number,
+ *   onProgress?: (event: { phase, taskId, status, receivedBytes, totalBytes, progress, speed }) => void,
+ * }
+ * 返回 { ok: true, taskId, path, name, outputFolder, bytes, status }；失败抛带 code 的 Error。
+ */
+export async function downloadWithGhd(request) {
+  if (!request || typeof request !== 'object') throw brokerError('下载请求无效', 'GHD_BAD_REQUEST')
+  let url = typeof request.url === 'string' ? request.url.trim() : ''
+  if (url === '' && Array.isArray(request.urls)) {
+    const urls = request.urls.filter((item) => typeof item === 'string' && item.trim() !== '')
+    if (urls.length === 1) url = urls[0].trim()
+  }
+  if (url === '') throw brokerError('下载请求缺少 url', 'GHD_BAD_REQUEST')
+  if (typeof request.to !== 'string' || request.to.trim() === '' || !isAbsolute(request.to.trim())) {
+    throw brokerError('下载代理需要绝对的 to 目标文件路径', 'GHD_BAD_REQUEST')
+  }
+  const to = resolve(request.to.trim())
+  const name = basename(to)
+  const folder = dirname(to)
+  if (name === '' || name === '.' || name === '..') throw brokerError('to 必须是完整的文件路径', 'GHD_BAD_REQUEST')
+  const existedBefore = existsSync(to)
+  if (request.headers !== undefined && !Array.isArray(request.headers)) {
+    throw brokerError('headers 必须是字符串数组', 'GHD_BAD_REQUEST')
+  }
+  const signal = request.signal
+  if (signal && signal.aborted) throw brokerAbortError(signal.reason)
+
+  const configuredTimeout = Number(request.timeoutMs ?? process.env.DSH_GHD_BROKER_TIMEOUT_MS)
+  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+    ? Math.min(configuredTimeout, BROKER_MAX_TIMEOUT_MS)
+    : BROKER_DEFAULT_TIMEOUT_MS
+  const configuredPoll = Number(request.pollMs)
+  const pollMs = Number.isFinite(configuredPoll) && configuredPoll > 0
+    ? Math.min(Math.max(configuredPoll, 10), 5000)
+    : BROKER_DEFAULT_POLL_MS
+
+  try { mkdirSync(folder, { recursive: true }) } catch (error) {
+    throw brokerError('无法创建下载目录：' + (error && error.message ? error.message : error), 'GHD_BAD_DESTINATION', { cause: error })
+  }
+  const submitted = await submitDownloadRequest({
+    urls: [url],
+    folder,
+    name,
+    ...(request.headers !== undefined ? { headers: request.headers } : {}),
+    conflict: 'overwrite',
+  })
+  if (submitted.ok !== true) throw brokerError('无法交给 Ghost Downloader：' + (submitted.error || '提交失败'), 'GHD_SUBMIT_FAILED')
+  const taskId = submitted.taskIds[0]
+
+  let aborted = false
+  let wakeAbort
+  const abortWake = new Promise((done) => { wakeAbort = done })
+  const onAbort = () => {
+    aborted = true
+    if (typeof wakeAbort === 'function') wakeAbort()
+  }
+  if (signal) signal.addEventListener('abort', onAbort, { once: true })
+  if (signal && signal.aborted) onAbort()
+
+  const deadline = Date.now() + timeoutMs
+  let lastStatus = ''
+  let lastReceived = -1
+  let lastTotal = -1
+  let consecutiveReadFailures = 0
+  try {
+    while (true) {
+      if (aborted || (signal && signal.aborted)) {
+        await discardOwnedTask(taskId)
+        throw brokerAbortError(signal ? signal.reason : undefined)
+      }
+      if (Date.now() >= deadline) {
+        await discardOwnedTask(taskId)
+        throw brokerError('Ghost Downloader 下载超时（' + Math.round(timeoutMs / 1000) + ' 秒）', 'GHD_DOWNLOAD_TIMEOUT', { taskId })
+      }
+
+      const payload = await readTasks(true)
+      if (!payload || payload.ok !== true) {
+        consecutiveReadFailures += 1
+        if (consecutiveReadFailures >= 5) {
+          await discardOwnedTask(taskId)
+          throw brokerError('读取 Ghost Downloader 任务失败：' + ((payload && payload.error) || 'ghd tasks 失败'), 'GHD_TASKS_UNAVAILABLE', { taskId })
+        }
+      } else {
+        consecutiveReadFailures = 0
+        const task = payload.tasks.find((row) => row.taskId === taskId)
+        if (!task) {
+          throw brokerError('Ghost Downloader 里已找不到任务 ' + taskId + '（可能被取消或清除）', 'GHD_TASK_MISSING', { taskId })
+        }
+        const totalBytes = Number(task.fileSize) > 0 ? Number(task.fileSize) : 0
+        let receivedBytes = Number(task.receivedBytes) > 0 ? Number(task.receivedBytes) : 0
+        if (receivedBytes === 0 && totalBytes > 0 && Number(task.progress) > 0) {
+          receivedBytes = Math.min(totalBytes, Math.round(totalBytes * Number(task.progress) / 100))
+        }
+        const progress = Number(task.progress) > 0
+          ? Math.min(100, Number(task.progress))
+          : (totalBytes > 0 ? Math.round(receivedBytes / totalBytes * 1000) / 10 : 0)
+        if (task.status === 'completed') {
+  if (!existsSync(to)) {
+            throw brokerError('Ghost Downloader 报告完成，但目标文件不存在：' + to, 'GHD_OUTPUT_MISSING', { taskId })
+          }
+          const bytes = statSync(to).size
+          emitBrokerProgress(request.onProgress, Object.freeze({
+            phase: 'completed', taskId, status: task.status,
+            receivedBytes: bytes, totalBytes: bytes || totalBytes, progress: 100, speed: 0,
+          }))
+          return {
+            ok: true, taskId, status: task.status, path: to, name, outputFolder: folder, bytes,
+          }
+        }
+        if (['failed', 'error', 'cancelled', 'canceled'].includes(task.status)) {
+          await discardOwnedTask(taskId)
+          throw brokerError('Ghost Downloader 下载失败：' + (task.error || ('任务状态 ' + task.status)), 'GHD_DOWNLOAD_FAILED', { taskId, status: task.status })
+        }
+        if (task.status !== lastStatus || receivedBytes !== lastReceived || totalBytes !== lastTotal) {
+          lastStatus = task.status
+          lastReceived = receivedBytes
+          lastTotal = totalBytes
+          emitBrokerProgress(request.onProgress, Object.freeze({
+            phase: task.status, taskId, status: task.status,
+            receivedBytes, totalBytes, progress, speed: Number(task.speed) > 0 ? Number(task.speed) : 0,
+          }))
+        }
+      }
+      if (aborted) continue
+      const left = deadline - Date.now()
+      if (left <= 0) continue
+      await Promise.race([abortWake, brokerDelay(Math.min(pollMs, left))])
+    }
+  } catch (error) {
+    // 失败的下载不能留下半个目标文件：否则下一次会把它当成已下载的安全缓存。
+    if (!existedBefore) {
+      try { rmSync(to, { force: true }) } catch (error) { /* 清理失败不掩盖原始错误 */ }
+    }
+    throw error
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+/** 挂上跨插件下载代理；返回卸载函数（只撤自己装的那一份，不误删新实例的）。 */
+function installDownloadBroker() {
+  const previous = globalThis[DOWNLOAD_BROKER_SYMBOL]
+  const broker = Object.freeze({
+    version: DOWNLOAD_BROKER_VERSION,
+    provider: name,
+    download: downloadWithGhd,
+  })
+  globalThis[DOWNLOAD_BROKER_SYMBOL] = broker
+  return () => {
+    if (globalThis[DOWNLOAD_BROKER_SYMBOL] === broker) {
+      if (previous === undefined) delete globalThis[DOWNLOAD_BROKER_SYMBOL]
+      else globalThis[DOWNLOAD_BROKER_SYMBOL] = previous
+    }
+  }
 }
 
 function runOpenScript(what, target) {
@@ -629,6 +843,12 @@ export function apply(ctx) {
   // insert from the profile after backing it up. Otherwise the duplicated row
   // makes the plugin manager refuse uninstall/update with "bundle-in-use".
   autoHealLegacyProfile()
+
+  // 跨插件下载代理：DrawAI 等插件通过它把安装素材包/FFmpeg 的下载交给 GHD。
+  // 挂在宿主全局而不是 ctx 服务上，测试或子插件无需知道本插件的模块路径。
+  if (ctx && typeof ctx.effect === 'function') {
+    ctx.effect(() => installDownloadBroker(), 'ghd-freedownload: download broker')
+  }
 
   ctx.effect(() => {
     const dispose = ctx.webServer.register({

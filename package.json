@@ -1,7 +1,8 @@
 {
   "name": "dsh-ghd-freedownload",
-  "version": "1.5.9",
-  "description": "DSH 閲岀殑 Ghost Downloader 涓嬭浇杩涘害鑽父锛岄渶鍏堝畨瑁呭苟鍚姩 Ghost Downloader銆? Download-progress pill for Ghost Downloader in DSH; Ghost Downloader must be installed first.",
+  "version": "1.6.8",
+  "description": "DSH 里的 Ghost Downloader 下载进度药丸，需先安装并启动 Ghost Downloader。 Download-progress pill for Ghost Downloader in DSH; requires Ghost Downloader to be installed and running.",
+  "icon": "./assets/icon.webp",
   "license": "MIT",
   "author": "mymofo",
   "type": "module",
@@ -9,10 +10,14 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./takeover": "./takeover.js",
+    "./legacy-profile-migration": "./legacy-profile-migration.js"
   },
   "files": [
     "index.js",
+    "takeover.js",
+    "legacy-profile-migration.js",
     "client.js",
     "open.ps1",
     "README.md",
@@ -33,7 +38,10 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.3.0-rc.1 <0.4.0"
+    "dsh": ">=0.3.0-rc.1 <0.5.0-0"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   },
   "repository": {
     "type": "git",
